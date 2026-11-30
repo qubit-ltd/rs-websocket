@@ -184,6 +184,30 @@ class RegistryResolutionTests(unittest.TestCase):
 
 
 class PatchedResolutionTests(unittest.TestCase):
+    def test_local_dependency_patches_follow_pinned_tsv_for_source_and_package_probes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "project"
+            (root / ".infra/ci").mkdir(parents=True)
+            (root / ".infra/ci/local-path-dependencies.tsv").write_text(
+                "# pinned siblings\n../rs-config\thttps://example/config\tabc\n"
+                "../rs-value\thttps://example/value\tdef\n"
+                "../rs-datatype\thttps://example/datatype\tghi\n")
+            for directory, name in (("rs-config", "qubit-config"),
+                                    ("rs-value", "qubit-value"),
+                                    ("rs-datatype", "qubit-datatype")):
+                sibling = root.parent / directory
+                sibling.mkdir()
+                (sibling / "Cargo.toml").write_text(
+                    f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
+            generated = probe.local_dependency_patches(root)
+            self.assertIn('qubit-config = { path = ', generated)
+            self.assertIn('qubit-value = { path = ', generated)
+            self.assertIn('qubit-datatype = { path = ', generated)
+            cargo_args = probe.local_dependency_config_args(root)
+            self.assertEqual(len(cargo_args), 3)
+            self.assertTrue(all(value.startswith("--config=patch.crates-io.")
+                                for value in cargo_args))
+
     def patched_metadata(self, *, source: str | None =
                          f"git+{probe.PATCH_URL}?rev={probe.PATCH_REV}#{probe.PATCH_REV}",
                          manifest_path: str = "/source/Cargo.toml") -> dict:

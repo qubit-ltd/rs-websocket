@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tomllib
 
 BASELINE_VERSION = "0.30.0"
 PATCH_URL = "https://github.com/qubit-ltd/tungstenite-rs"
@@ -24,6 +25,42 @@ class ProbeError(RuntimeError):
 def require_success(returncode: int, phase: str) -> None:
     if returncode:
         raise ProbeError(f"{phase} exited with status {returncode}")
+
+
+def local_dependency_patches(root: Path | None) -> str:
+    """Build Cargo patches for sibling checkouts pinned by the project TSV."""
+    if root is None:
+        return ""
+    root = root.resolve()
+    pins = root / ".infra/ci/local-path-dependencies.tsv"
+    if not pins.is_file():
+        raise ProbeError(f"missing local dependency pin list: {pins}")
+    patches: list[tuple[str, Path]] = []
+    for line_number, line in enumerate(pins.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 3:
+            raise ProbeError(f"invalid local dependency pin at {pins}:{line_number}")
+        checkout = (root / fields[0]).resolve()
+        manifest = checkout / "Cargo.toml"
+        if not manifest.is_file():
+            raise ProbeError(f"missing pinned local dependency manifest: {manifest}")
+        package = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package", {}).get("name")
+        if not package:
+            raise ProbeError(f"missing package.name in pinned local dependency manifest: {manifest}")
+        patches.append((package, checkout))
+    if not patches:
+        raise ProbeError(f"no local dependency pins found in {pins}")
+    return "[patch.crates-io]\n" + "".join(
+        f'{name} = {{ path = {json.dumps(str(path))} }}\n' for name, path in patches)
+
+
+def local_dependency_config_args(root: Path) -> list[str]:
+    """Return Cargo --config arguments for pinned sibling crates."""
+    patches = tomllib.loads(local_dependency_patches(root))
+    return [f"--config=patch.crates-io.{name}.path={json.dumps(value['path'])}"
+            for name, value in patches["patch"]["crates-io"].items()]
 
 
 def direct_package(metadata: dict, package_id: str, dependency: str) -> dict:
@@ -99,7 +136,8 @@ def require_patched_backend(metadata: dict, *, websocket: Path) -> dict:
 
 
 def run(websocket_arg: str, output_arg: str, *, mode: str,
-        test_source_arg: str | None = None) -> int:
+        test_source_arg: str | None = None,
+        local_dependencies_root_arg: str | None = None) -> int:
     websocket, output = Path(websocket_arg), Path(output_arg)
     if not websocket.is_absolute() or not output.is_absolute():
         raise ProbeError("--websocket and --output must be absolute paths")
@@ -154,7 +192,9 @@ def run(websocket_arg: str, output_arg: str, *, mode: str,
     test_digest = hashlib.sha256(source_test.read_bytes()).hexdigest()
     contract_digest = hashlib.sha256(source_contract.read_bytes()).hexdigest()
     config = output / "cargo-config.toml"
-    config.write_text("", encoding="utf-8")  # Make config inheritance explicit.
+    local_patches = local_dependency_patches(
+        Path(local_dependencies_root_arg) if local_dependencies_root_arg else None)
+    config.write_text(local_patches, encoding="utf-8")
     metadata_command = ["cargo", "--config", str(config), "metadata", "--manifest-path",
                        str(workspace / "Cargo.toml"), "--format-version", "1"]
     metadata = subprocess.run(metadata_command, cwd=workspace, text=True,
@@ -175,7 +215,8 @@ def run(websocket_arg: str, output_arg: str, *, mode: str,
     shutil.copy2(lockfile, output / "Cargo.lock")
     env = os.environ.copy()
     env["CONSUMER_MODE"] = mode
-    env["CARGO_TARGET_DIR"] = str(output.with_name(f"{output.name}-target"))
+    env["CARGO_TARGET_DIR"] = os.environ.get(
+        "CARGO_TARGET_DIR", str(output.with_name(f"{output.name}-target")))
     command = ["cargo", "--config", str(config), "test", "--manifest-path",
                str(workspace / "Cargo.toml"), "--locked", "--test", "handshake_tests"]
     result = subprocess.run(command, cwd=workspace, env=env, text=True,
@@ -240,6 +281,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--mode", choices=("baseline", "current", "patched"), default=None,
                         help="baseline reproduces 0.30.0; patched pins the fixed fork; current checks registry")
     parser.add_argument("--test-source", help="absolute handshake test source, for packaged crates")
+    parser.add_argument("--local-dependencies-root",
+                        help="project root whose pinned TSV lists checked-out sibling crates")
     parser.add_argument("--expect-fixed", action="store_true",
                         help="compatibility alias for --mode current")
     args = parser.parse_args(argv)
@@ -252,7 +295,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        return run(args.websocket, args.output, mode=args.mode, test_source_arg=args.test_source)
+        return run(args.websocket, args.output, mode=args.mode, test_source_arg=args.test_source,
+                   local_dependencies_root_arg=args.local_dependencies_root)
     except (ProbeError, OSError, json.JSONDecodeError) as error:
         print(f"consumer registry check failed: {error}", file=sys.stderr)
         return 1

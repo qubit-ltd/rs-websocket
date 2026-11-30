@@ -30,6 +30,7 @@ jobs:
           set -euo pipefail
           python3 scripts/check-consumer-registry.py \
             --websocket "$GITHUB_WORKSPACE" \
+            --local-dependencies-root "$GITHUB_WORKSPACE" \
             --output "$RUNNER_TEMP/consumer-source-patched" \
             --mode patched
           python3 scripts/check-consumer-registry.py \
@@ -43,12 +44,15 @@ jobs:
           package_check_root=$(mktemp -d)
           trap 'rm -rf -- "$package_check_root"' EXIT
           package_stem=$(python3 -c 'import pathlib,tomllib; p=tomllib.loads(pathlib.Path("Cargo.toml").read_text())["package"]; print(p["name"] + "-" + p["version"])')
-          cargo package --locked --allow-dirty --target-dir "$package_check_root/target"
+          mapfile -t cargo_local_patches < <(python3 scripts/write-local-cargo-config.py \
+            --project-root "$GITHUB_WORKSPACE")
+          cargo "${cargo_local_patches[@]}" package --locked --allow-dirty --target-dir "$package_check_root/target"
           mkdir "$package_check_root/unpacked"
           tar -xzf "$package_check_root/target/package/$package_stem.crate" -C "$package_check_root/unpacked"
           python3 scripts/check-package-docs.py --root "$package_check_root/unpacked/$package_stem"
           python3 scripts/check-consumer-registry.py \
             --websocket "$package_check_root/unpacked/$package_stem" \
+            --local-dependencies-root "$GITHUB_WORKSPACE" \
             --test-source "$GITHUB_WORKSPACE/tests/fixtures/consumer/tests/handshake_tests.rs" \
             --output "$RUNNER_TEMP/consumer-package-patched" \
             --mode patched
