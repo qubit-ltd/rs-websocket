@@ -1,1 +1,2 @@
 # Registry dependencies are resolved by Cargo.lock.
+../rs-config	https://github.com/qubit-ltd/rs-config	d3238f9efafc82ee43fef5d4bae129ca9c4def88

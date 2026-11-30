@@ -17,8 +17,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qubit-ltd/rs-config
-          ref: 3be1edcd6104a53ff593f532642520cf3c0990fb
+          ref: d3238f9efafc82ee43fef5d4bae129ca9c4def88
           path: rs-config
+      - name: Prepare local path dependencies
+        run: ./.infra/bin/prepare-local-path-dependencies.sh
       - uses: dtolnay/rust-toolchain@1.94.0
       - name: Test validation scripts
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'

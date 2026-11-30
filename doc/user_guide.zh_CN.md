@@ -173,10 +173,10 @@ async fn receive_events(
 ```toml
 [dependencies]
 qubit-websocket = { version = "0.3", features = ["config"] }
-qubit-config = "0.15"
+qubit-config = "0.16"
 ```
 
-`Config` 和 `ConfigError` 类型来自 `qubit-config` 0.15。从 0.2 迁移时，请更新直接依赖和这些类型的导入；`from_config` 调用形式及支持的配置键保持不变。
+`Config` 和 `ConfigError` 类型来自 `qubit-config` 0.16。从 0.2 迁移时，请更新直接依赖和这些类型的导入；`from_config` 调用形式及支持的配置键保持不变。
 
 配置前缀由应用决定。`websocket` 只是示例，也可以使用 `service.websocket`；空前缀表示选择根配置。选中的配置范围至少要包含一个属性。
 

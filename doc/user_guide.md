@@ -173,10 +173,10 @@ The optional `config` feature lets the application create a builder from a `qubi
 ```toml
 [dependencies]
 qubit-websocket = { version = "0.3", features = ["config"] }
-qubit-config = "0.15"
+qubit-config = "0.16"
 ```
 
-The `Config` and `ConfigError` types come from `qubit-config` 0.15. When migrating from 0.2, update the direct dependency and imports of these types; the `from_config` call form and supported configuration keys remain the same.
+The `Config` and `ConfigError` types come from `qubit-config` 0.16. When migrating from 0.2, update the direct dependency and imports of these types; the `from_config` call form and supported configuration keys remain the same.
 
 The application chooses the prefix. `websocket` is only an example; a service may use `service.websocket`, or an empty prefix to select the root configuration. The selected subtree must contain at least one property.
 
