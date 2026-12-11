@@ -12,6 +12,13 @@
       "commands": ["check", "test", "doc"],
       "defaultFeatures": false,
       "features": []
+    },
+    {
+      "name": "tls-provider-tests",
+      "commands": ["test"],
+      "testTargets": ["tls_provider_tests"],
+      "defaultFeatures": true,
+      "features": ["rustls/ring"]
     }
   ]
 }
