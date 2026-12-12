@@ -32,7 +32,7 @@ def local_dependency_patches(root: Path | None) -> str:
     if root is None:
         return ""
     root = root.resolve()
-    pins = root / ".infra/ci/local-path-dependencies.tsv"
+    pins = root / ".infra/ci/pinned-review-dependencies.tsv"
     if not pins.is_file():
         raise ProbeError(f"missing local dependency pin list: {pins}")
     patches: list[tuple[str, Path]] = []

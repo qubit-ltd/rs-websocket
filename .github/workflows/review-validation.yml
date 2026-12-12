@@ -14,9 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Prepare local path dependencies
-        run: ./.infra/bin/prepare-local-path-dependencies.sh
+        run: bash .infra/lib/prepare-review-dependencies.sh
       - name: Verify pinned local path dependencies
-        run: ./.infra/bin/prepare-local-path-dependencies.sh --check-locked
+        run: bash .infra/lib/prepare-review-dependencies.sh --check-locked
       - uses: dtolnay/rust-toolchain@1.94.0
       - name: Test validation scripts
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'

@@ -188,7 +188,7 @@ class PatchedResolutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "project"
             (root / ".infra/ci").mkdir(parents=True)
-            (root / ".infra/ci/local-path-dependencies.tsv").write_text(
+            (root / ".infra/ci/pinned-review-dependencies.tsv").write_text(
                 "# pinned siblings\n../rs-config\thttps://example/config\tabc\n"
                 "../rs-value\thttps://example/value\tdef\n"
                 "../rs-datatype\thttps://example/datatype\tghi\n")
