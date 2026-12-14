@@ -8,8 +8,6 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Waker;
@@ -20,6 +18,9 @@ use bytes::Bytes;
 use futures_util::poll;
 use tokio::spawn;
 use tokio::task::yield_now;
+
+use qubit_atomic::Atomic;
+use qubit_atomic::RmwOrder;
 
 use super::WakeCounter;
 use super::text;
@@ -138,7 +139,7 @@ async fn test_capacity_release_after_unfit_prefix_probe() {
             drop(queue.try_pop().expect("release one 64-byte reservation"));
             let release_ns = started.elapsed().as_nanos();
             assert!(
-                selected_counter.calls.load(Ordering::Acquire) > 0,
+                selected_counter.calls.load() > 0,
                 "the fitting waiter behind {unsuitable_polls} unsuitable waiters is selected"
             );
             let accepted_started = Instant::now();
@@ -164,7 +165,7 @@ async fn test_capacity_release_after_unfit_prefix_probe() {
             let cancel_started = Instant::now();
             drop(first);
             let cancellation_ns = cancel_started.elapsed().as_nanos();
-            assert!(second_counter.calls.load(Ordering::Acquire) > 0);
+            assert!(second_counter.calls.load() > 0);
             assert_eq!(second.as_mut().poll(&mut second_context), Poll::Ready(Ok(())));
             cancellation_ns_samples.push(cancellation_ns);
             drop(second);
@@ -391,16 +392,16 @@ async fn test_manual_waiter_threshold_churn_probe() {
 
     // Contention supplement: a second Tokio worker repeatedly reserves and
     // releases a distinct queue while this worker performs the same churn.
-    let running = Arc::new(AtomicUsize::new(1));
-    let operations = Arc::new(AtomicUsize::new(0));
+    let running = Arc::new(Atomic::new(true));
+    let operations = Arc::new(Atomic::<usize>::new(0));
     let competitor_running = running.clone();
     let competitor_operations = operations.clone();
     let competitor_queue = BoundedQueue::new(1, 1);
     let competitor = tokio::spawn(async move {
-        while competitor_running.load(Ordering::Relaxed) != 0 {
+        while competitor_running.load_relaxed() {
             if competitor_queue.try_push(text("c")).is_ok() {
                 drop(competitor_queue.try_pop().unwrap());
-                competitor_operations.fetch_add(1, Ordering::Relaxed);
+                competitor_operations.relaxed().fetch_inc();
             }
             yield_now().await;
         }
@@ -427,13 +428,13 @@ async fn test_manual_waiter_threshold_churn_probe() {
         drop(baseline);
         drop(queue.try_pop().unwrap());
     }
-    running.store(0, Ordering::Relaxed);
+    running.store_relaxed(false);
     competitor.await.unwrap();
     eprintln!(
         "threshold_churn contention workers=2 waiters=128 batches={BATCHES} cycle_p50_ns={} cycle_p95_ns={} cycles_ns={contention:?} competitor_operations={}",
         percentile(&contention, 50),
         percentile(&contention, 95),
-        operations.load(Ordering::Relaxed)
+        operations.load_relaxed()
     );
 }
 
@@ -518,7 +519,7 @@ async fn test_manual_waiter_payload_diversity_probe() {
                         eligible_counts.push(eligible);
                         if let Some(expected) = expected {
                             assert!(
-                                counters[expected].calls.load(Ordering::Acquire) > 0,
+                                counters[expected].calls.load() > 0,
                                 "first fitting registration at {expected} ({} bytes) is woken; order={order} target={ratio_name}",
                                 registration_sizes[expected]
                             );
@@ -527,14 +528,14 @@ async fn test_manual_waiter_payload_diversity_probe() {
                                     .iter()
                                     .enumerate()
                                     .all(|(index, counter)| index == expected
-                                        || counter.calls.load(Ordering::Acquire) == 0),
+                                        || counter.calls.load() == 0),
                                 "only first fitting registration {expected} is selected; order={order} target={ratio_name}"
                             );
                         } else {
                             assert!(
                                 counters
                                     .iter()
-                                    .all(|counter| counter.calls.load(Ordering::Acquire) == 0),
+                                    .all(|counter| counter.calls.load() == 0),
                                 "no ineligible waiter is reported as selected"
                             );
                         }
@@ -702,17 +703,17 @@ async fn test_manual_waiter_registration_cost_probe() {
 
     // Measure whether a separate OS thread continues to run while one current-
     // thread executor performs the synchronous registration workload.
-    let running = Arc::new(AtomicUsize::new(1));
-    let ticks = Arc::new(AtomicUsize::new(0));
+    let running = Arc::new(Atomic::new(true));
+    let ticks = Arc::new(Atomic::<usize>::new(0));
     let thread_running = running.clone();
     let thread_ticks = ticks.clone();
     let heartbeat = std::thread::spawn(move || {
-        while thread_running.load(Ordering::Relaxed) != 0 {
-            thread_ticks.fetch_add(1, Ordering::Relaxed);
+        while thread_running.load_relaxed() {
+            thread_ticks.relaxed().fetch_inc();
             std::thread::sleep(Duration::from_micros(100));
         }
     });
-    while ticks.load(Ordering::Relaxed) == 0 {
+    while ticks.load_relaxed() == 0 {
         std::thread::yield_now();
     }
     let queue = BoundedQueue::new(4_097, 128);
@@ -724,13 +725,13 @@ async fn test_manual_waiter_registration_cost_probe() {
         .into_iter()
         .map(|payload| Box::pin(queue.push(payload)))
         .collect();
-    let ticks_before = ticks.load(Ordering::Relaxed);
+    let ticks_before = ticks.load_relaxed();
     let started = Instant::now();
     for future in &mut futures {
         assert!(future.as_mut().poll(&mut context).is_pending());
     }
     let elapsed = started.elapsed().as_nanos();
-    let heartbeat_ticks = ticks.load(Ordering::Relaxed) - ticks_before;
+    let heartbeat_ticks = ticks.load_relaxed() - ticks_before;
     eprintln!(
         "registration_probe heartbeat scenario=current_thread waiter_count=4096 ns={elapsed} heartbeat_ticks={heartbeat_ticks} interval_us=100"
     );
@@ -738,7 +739,7 @@ async fn test_manual_waiter_registration_cost_probe() {
     drop(futures);
     drop(queue.try_pop().unwrap());
     assert_eq!(queue.usage(), (0, 0));
-    running.store(0, Ordering::Relaxed);
+    running.store_relaxed(false);
     heartbeat.join().unwrap();
 
     // A bounded progress check after release ensures the probe's setup models
@@ -768,15 +769,15 @@ async fn test_manual_queue_follow_up_progress_probe() {
     }
 
     async fn heartbeat_baseline() -> Vec<u128> {
-        let stop = Arc::new(AtomicUsize::new(0));
-        let seen = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(Atomic::new(false));
+        let seen = Arc::new(Atomic::<usize>::new(0));
         let samples = Arc::new(std::sync::Mutex::new(Vec::new()));
         let task_stop = stop.clone();
         let task_seen = seen.clone();
         let task_samples = samples.clone();
         let task = spawn(async move {
             let mut previous = Instant::now();
-            while task_stop.load(Ordering::Acquire) == 0 {
+            while !task_stop.load() {
                 tokio::time::sleep(Duration::from_millis(1)).await;
                 let now = Instant::now();
                 task_samples
@@ -784,50 +785,50 @@ async fn test_manual_queue_follow_up_progress_probe() {
                     .unwrap()
                     .push(now.duration_since(previous).as_nanos());
                 previous = now;
-                task_seen.fetch_add(1, Ordering::Release);
+                task_seen.rmw(RmwOrder::Release).fetch_inc();
             }
         });
-        while seen.load(Ordering::Acquire) < 20 {
+        while seen.load() < 20 {
             yield_now().await;
         }
-        stop.store(1, Ordering::Release);
+        stop.store(true);
         task.await.expect("heartbeat task joins");
         samples.lock().unwrap().clone()
     }
 
     async fn measured_drop<T>(items: Vec<T>) -> (u128, u128, bool) {
         let epoch = Instant::now();
-        let last_heartbeat_ns = Arc::new(AtomicUsize::new(0));
-        let stop_heartbeat = Arc::new(AtomicUsize::new(0));
+        let last_heartbeat_ns = Arc::new(Atomic::<usize>::new(0));
+        let stop_heartbeat = Arc::new(Atomic::new(false));
         let heartbeat_value = last_heartbeat_ns.clone();
         let heartbeat_stop = stop_heartbeat.clone();
         let heartbeat = spawn(async move {
-            while heartbeat_stop.load(Ordering::Acquire) == 0 {
+            while !heartbeat_stop.load() {
                 tokio::time::sleep(Duration::from_millis(1)).await;
-                heartbeat_value.store(epoch.elapsed().as_nanos() as usize, Ordering::Release);
+                heartbeat_value.store(epoch.elapsed().as_nanos() as usize);
             }
         });
-        while last_heartbeat_ns.load(Ordering::Acquire) == 0 {
+        while last_heartbeat_ns.load() == 0 {
             yield_now().await;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
-        let measuring = Arc::new(AtomicUsize::new(1));
-        let max_gap_ns = Arc::new(AtomicUsize::new(0));
-        let watchdog_timeout = Arc::new(AtomicUsize::new(0));
+        let measuring = Arc::new(Atomic::new(true));
+        let max_gap_ns = Arc::new(Atomic::<usize>::new(0));
+        let watchdog_timeout = Arc::new(Atomic::new(false));
         let watcher_measuring = measuring.clone();
         let watcher_max_gap = max_gap_ns.clone();
         let watcher_timeout = watchdog_timeout.clone();
         let watcher_heartbeat = last_heartbeat_ns.clone();
         let measurement_epoch = Instant::now();
         let watcher = std::thread::spawn(move || {
-            while watcher_measuring.load(Ordering::Acquire) != 0 {
+            while watcher_measuring.load() {
                 let now_ns = measurement_epoch.elapsed().as_nanos() as usize;
-                let heartbeat_ns = watcher_heartbeat.load(Ordering::Acquire);
+                let heartbeat_ns = watcher_heartbeat.load();
                 let epoch_ns = epoch.elapsed().as_nanos() as usize;
                 let gap_ns = epoch_ns.saturating_sub(heartbeat_ns);
-                watcher_max_gap.fetch_max(gap_ns, Ordering::AcqRel);
+                watcher_max_gap.fetch_max(gap_ns);
                 if now_ns > 30_000_000_000 {
-                    watcher_timeout.store(1, Ordering::Release);
+                    watcher_timeout.store(true);
                     break;
                 }
                 std::thread::yield_now();
@@ -836,14 +837,14 @@ async fn test_manual_queue_follow_up_progress_probe() {
         let started = Instant::now();
         drop(items);
         let elapsed = started.elapsed().as_nanos();
-        measuring.store(0, Ordering::Release);
+        measuring.store(false);
         watcher.join().expect("independent cancellation watchdog joins");
-        stop_heartbeat.store(1, Ordering::Release);
+        stop_heartbeat.store(true);
         heartbeat.await.expect("heartbeat task joins");
         (
             elapsed,
-            max_gap_ns.load(Ordering::Acquire) as u128,
-            watchdog_timeout.load(Ordering::Acquire) != 0,
+            max_gap_ns.load() as u128,
+            watchdog_timeout.load(),
         )
     }
 

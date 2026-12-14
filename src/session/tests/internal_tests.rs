@@ -8,8 +8,6 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Wake;
@@ -24,6 +22,8 @@ use tokio::sync::Barrier;
 use tokio::sync::oneshot;
 use tokio::task::yield_now;
 use tokio::time::timeout;
+
+use qubit_atomic::Atomic;
 
 use crate::error::WsSendError;
 use crate::session::internal::BoundedQueue;
@@ -59,16 +59,16 @@ fn waiter_sizes(k: usize, order: &str) -> Vec<usize> {
 }
 #[derive(Default)]
 struct WakeCounter {
-    calls: AtomicUsize,
+    calls: Atomic<usize>,
 }
 
 impl Wake for WakeCounter {
     fn wake(self: Arc<Self>) {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.calls.seq_cst().fetch_inc();
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.calls.seq_cst().fetch_inc();
     }
 }
 
@@ -113,13 +113,13 @@ fn test_batch_release_selects_distinct_waiters_before_repoll() {
     for (future, context) in futures.iter_mut().zip(&mut contexts) {
         assert!(future.as_mut().poll(context).is_pending());
     }
-    assert!(counters.iter().all(|counter| counter.calls.load(Ordering::SeqCst) == 0));
+    assert!(counters.iter().all(|counter| counter.calls.load_seq_cst() == 0));
 
     for released in 0..64 {
         drop(queue.try_pop().unwrap());
         for (id, counter) in counters.iter().enumerate() {
             assert_eq!(
-                counter.calls.load(Ordering::SeqCst),
+                counter.calls.load_seq_cst(),
                 usize::from(id <= released),
                 "wake count for waiter {id} after release {released}"
             );
@@ -198,11 +198,11 @@ fn test_capacity_index_selects_oldest_fitting_waiter_across_orders() {
         let expected = sizes.iter().position(|&size| size <= 64).unwrap();
         let before = counters
             .iter()
-            .map(|counter| counter.calls.load(Ordering::SeqCst))
+            .map(|counter| counter.calls.load_seq_cst())
             .collect::<Vec<_>>();
         drop(queue.try_pop().expect("release 64-byte placeholder"));
         for (index, counter) in counters.iter().enumerate() {
-            let after = counter.calls.load(Ordering::SeqCst);
+            let after = counter.calls.load_seq_cst();
             assert_eq!(
                 after > before[index],
                 index == expected,
@@ -244,7 +244,7 @@ fn test_indexed_waiter_zero_bytes_progress_when_no_byte_capacity_is_free() {
     drop(queue.try_pop().expect("free a count slot without bytes"));
     for (index, counter) in counters.iter().enumerate() {
         assert_eq!(
-            counter.calls.load(Ordering::SeqCst) > 0,
+            counter.calls.load_seq_cst() > 0,
             index == NONZERO_WAITERS,
             "only the zero-byte waiter at the end of registration order is selected"
         );
@@ -339,14 +339,14 @@ fn test_capacity_waiters_wake_one_that_fits_mixed_byte_budget() {
     let mut smaller = Box::pin(queue.push(text("s")));
     assert!(larger.as_mut().poll(&mut large_context).is_pending());
     assert!(smaller.as_mut().poll(&mut small_context).is_pending());
-    let before_small = small_count.calls.load(Ordering::SeqCst);
+    let before_small = small_count.calls.load_seq_cst();
     drop(queue.try_pop().unwrap());
-    assert!(small_count.calls.load(Ordering::SeqCst) > before_small);
+    assert!(small_count.calls.load_seq_cst() > before_small);
     assert_eq!(smaller.as_mut().poll(&mut small_context), Poll::Ready(Ok(())));
     assert!(larger.as_mut().poll(&mut large_context).is_pending());
-    let before_large = large_count.calls.load(Ordering::SeqCst);
+    let before_large = large_count.calls.load_seq_cst();
     drop(queue.try_pop().unwrap());
-    assert!(large_count.calls.load(Ordering::SeqCst) > before_large);
+    assert!(large_count.calls.load_seq_cst() > before_large);
     assert_eq!(larger.as_mut().poll(&mut large_context), Poll::Ready(Ok(())));
     assert_eq!(queue.usage(), (2, 66));
     drop(queue.try_pop().unwrap());
@@ -382,9 +382,9 @@ fn test_indexed_waiter_reset_and_cancellation_handoff_preserve_progress() {
         assert!(waiter.as_mut().poll(&mut other_context).is_pending());
     }
 
-    let first_wakes = first_counter.calls.load(Ordering::SeqCst);
+    let first_wakes = first_counter.calls.load_seq_cst();
     drop(queue.try_pop().expect("release first reservation"));
-    assert!(first_counter.calls.load(Ordering::SeqCst) > first_wakes);
+    assert!(first_counter.calls.load_seq_cst() > first_wakes);
 
     // Steal the released bytes before the selected waiter retries. Its poll
     // resets its selection marker and must put it back in the active index.
@@ -392,15 +392,15 @@ fn test_indexed_waiter_reset_and_cancellation_handoff_preserve_progress() {
     assert!(first.as_mut().poll(&mut first_context).is_pending());
     assert_eq!(queue.usage(), (2, 128));
 
-    let first_wakes = first_counter.calls.load(Ordering::SeqCst);
+    let first_wakes = first_counter.calls.load_seq_cst();
     drop(queue.try_pop().expect("release the remaining placeholder"));
-    assert!(first_counter.calls.load(Ordering::SeqCst) > first_wakes);
+    assert!(first_counter.calls.load_seq_cst() > first_wakes);
 
     // Cancelling the selected waiter hands the same capacity opportunity to
     // the next eligible waiter even while the large-waiter index is active.
-    let second_wakes = second_counter.calls.load(Ordering::SeqCst);
+    let second_wakes = second_counter.calls.load_seq_cst();
     drop(first);
-    assert!(second_counter.calls.load(Ordering::SeqCst) > second_wakes);
+    assert!(second_counter.calls.load_seq_cst() > second_wakes);
     assert_eq!(second.as_mut().poll(&mut second_context), Poll::Ready(Ok(())));
     drop(second);
     drop(other_waiters);
@@ -437,15 +437,15 @@ fn test_capacity_index_skips_unfit_prefix_and_selects_first_fitting_waiter() {
     assert!(first_fit.as_mut().poll(&mut first_context).is_pending());
     assert!(second_fit.as_mut().poll(&mut second_context).is_pending());
 
-    let first_wakes = first_counter.calls.load(Ordering::SeqCst);
+    let first_wakes = first_counter.calls.load_seq_cst();
     drop(queue.try_pop().expect("release one byte reservation"));
-    assert!(first_counter.calls.load(Ordering::SeqCst) > first_wakes);
+    assert!(first_counter.calls.load_seq_cst() > first_wakes);
     assert_eq!(first_fit.as_mut().poll(&mut first_context), Poll::Ready(Ok(())));
 
     drop(first_fit);
-    let second_wakes = second_counter.calls.load(Ordering::SeqCst);
+    let second_wakes = second_counter.calls.load_seq_cst();
     drop(queue.try_pop().expect("release first admitted message"));
-    assert!(second_counter.calls.load(Ordering::SeqCst) > second_wakes);
+    assert!(second_counter.calls.load_seq_cst() > second_wakes);
     assert_eq!(second_fit.as_mut().poll(&mut second_context), Poll::Ready(Ok(())));
 
     drop(second_fit);
@@ -477,11 +477,11 @@ fn test_capacity_index_fast_path_selects_oldest_fitting_waiter() {
         assert!(future.as_mut().poll(&mut context).is_pending());
     }
     drop(queue.try_pop().expect("release all payload capacity"));
-    assert!(counters[0].calls.load(Ordering::SeqCst) > 0);
+    assert!(counters[0].calls.load_seq_cst() > 0);
     assert!(
         counters[1..]
             .iter()
-            .all(|counter| counter.calls.load(Ordering::SeqCst) == 0)
+            .all(|counter| counter.calls.load_seq_cst() == 0)
     );
     let mut first_context = Context::from_waker(&wakers[0]);
     assert_eq!(futures[0].as_mut().poll(&mut first_context), Poll::Ready(Ok(())));
@@ -509,9 +509,9 @@ fn test_capacity_index_close_broadcasts_to_all_registered_waiters() {
         assert!(waiter.as_mut().poll(&mut context).is_pending());
     }
 
-    let wakes_before_close = counter.calls.load(Ordering::SeqCst);
+    let wakes_before_close = counter.calls.load_seq_cst();
     queue.close();
-    assert!(counter.calls.load(Ordering::SeqCst) >= wakes_before_close + WAITERS);
+    assert!(counter.calls.load_seq_cst() >= wakes_before_close + WAITERS);
     for waiter in &mut waiters {
         assert_eq!(
             waiter.as_mut().poll(&mut context),
@@ -570,11 +570,11 @@ fn test_close_wakes_all_registered_capacity_waiters() {
     }
     let before: Vec<_> = counters
         .iter()
-        .map(|counter| counter.calls.load(Ordering::SeqCst))
+        .map(|counter| counter.calls.load_seq_cst())
         .collect();
     queue.close();
     for (index, (future, waker)) in futures.iter_mut().zip(&wakers).enumerate() {
-        assert!(counters[index].calls.load(Ordering::SeqCst) > before[index]);
+        assert!(counters[index].calls.load_seq_cst() > before[index]);
         let mut context = Context::from_waker(waker);
         assert_eq!(
             future.as_mut().poll(&mut context),
