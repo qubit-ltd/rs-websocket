@@ -8,8 +8,6 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Waker;
 use std::time::Duration;
@@ -23,6 +21,8 @@ use tokio::sync::Notify;
 use tokio::task::yield_now;
 use tokio::time::timeout;
 
+use qubit_atomic::Atomic;
+
 use super::WakeCounter;
 use super::text;
 use super::waiter_sizes;
@@ -35,29 +35,29 @@ use crate::ws_message::WsMessage;
 async fn test_manual_waiter_registration_order_contention_probe() {
     let current_queue = Arc::new(std::sync::Mutex::new(None::<BoundedQueue>));
     let competitor_queue = current_queue.clone();
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let accepted = Arc::new(AtomicUsize::new(0));
-    let backpressure = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::new(Atomic::<usize>::new(0));
+    let accepted = Arc::new(Atomic::<usize>::new(0));
+    let backpressure = Arc::new(Atomic::<usize>::new(0));
     let competitor_attempts = attempts.clone();
     let competitor_accepted = accepted.clone();
     let competitor_backpressure = backpressure.clone();
     let start = Arc::new(Barrier::new(2));
     let competitor_start = start.clone();
-    let stop = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(Atomic::new(false));
     let competitor_stop = stop.clone();
     let competitor = tokio::spawn(async move {
         competitor_start.wait().await;
-        while competitor_stop.load(Ordering::Relaxed) == 0 {
+        while !competitor_stop.load_relaxed() {
             let queue = competitor_queue.lock().unwrap().clone();
             if let Some(queue) = queue {
-                competitor_attempts.fetch_add(1, Ordering::Relaxed);
+                competitor_attempts.relaxed().fetch_inc();
                 match queue.try_push(text("c")) {
                     Ok(()) => {
                         drop(queue.try_pop().unwrap());
-                        competitor_accepted.fetch_add(1, Ordering::Relaxed);
+                        competitor_accepted.relaxed().fetch_inc();
                     }
                     Err(WsSendError::Backpressure) => {
-                        competitor_backpressure.fetch_add(1, Ordering::Relaxed);
+                        competitor_backpressure.relaxed().fetch_inc();
                     }
                     Err(_) => {}
                 }
@@ -89,17 +89,17 @@ async fn test_manual_waiter_registration_order_contention_probe() {
                     assert!(future.as_mut().poll(context).is_pending());
                 }
                 *current_queue.lock().unwrap() = Some(queue.clone());
-                let attempts_before = attempts.load(Ordering::Relaxed);
-                let accepted_before = accepted.load(Ordering::Relaxed);
-                let backpressure_before = backpressure.load(Ordering::Relaxed);
+                let attempts_before = attempts.load_relaxed();
+                let accepted_before = accepted.load_relaxed();
+                let backpressure_before = backpressure.load_relaxed();
                 let started = Instant::now();
                 drop(queue.try_pop().expect("release first reservation"));
                 let release_ns = started.elapsed().as_nanos();
                 tokio::task::yield_now().await;
                 *current_queue.lock().unwrap() = None;
-                let competitor_attempts = attempts.load(Ordering::Relaxed) - attempts_before;
-                let competitor_accepted = accepted.load(Ordering::Relaxed) - accepted_before;
-                let competitor_backpressure = backpressure.load(Ordering::Relaxed) - backpressure_before;
+                let competitor_attempts = attempts.load_relaxed() - attempts_before;
+                let competitor_accepted = accepted.load_relaxed() - accepted_before;
+                let competitor_backpressure = backpressure.load_relaxed() - backpressure_before;
                 drop(futures);
                 while queue.try_pop().is_some() {}
                 assert_eq!(queue.usage(), (0, 0));
@@ -109,13 +109,13 @@ async fn test_manual_waiter_registration_order_contention_probe() {
             }
         }
     }
-    stop.store(1, Ordering::Relaxed);
+    stop.store_relaxed(true);
     competitor.await.unwrap();
     eprintln!(
         "contention_probe summary competitor_total_attempts={} competitor_total_accepted={} competitor_total_backpressure={}",
-        attempts.load(Ordering::Relaxed),
-        accepted.load(Ordering::Relaxed),
-        backpressure.load(Ordering::Relaxed)
+        attempts.load_relaxed(),
+        accepted.load_relaxed(),
+        backpressure.load_relaxed()
     );
 }
 
@@ -225,13 +225,13 @@ async fn test_manual_multi_thread_capacity_release_contention_probe() {
 async fn test_manual_multi_thread_waiter_registration_cost_probe() {
     let waker = Waker::from(Arc::new(WakeCounter::default()));
     let mut context = Context::from_waker(&waker);
-    let running = Arc::new(AtomicUsize::new(1));
-    let ticks = Arc::new(AtomicUsize::new(0));
+    let running = Arc::new(Atomic::new(true));
+    let ticks = Arc::new(Atomic::<usize>::new(0));
     let heartbeat_running = running.clone();
     let heartbeat_ticks = ticks.clone();
     let heartbeat = tokio::spawn(async move {
-        while heartbeat_running.load(Ordering::Relaxed) != 0 {
-            heartbeat_ticks.fetch_add(1, Ordering::Relaxed);
+        while heartbeat_running.load_relaxed() {
+            heartbeat_ticks.relaxed().fetch_inc();
             yield_now().await;
         }
     });
@@ -246,13 +246,13 @@ async fn test_manual_multi_thread_waiter_registration_cost_probe() {
             .into_iter()
             .map(|payload| Box::pin(queue.push(payload)))
             .collect();
-        let ticks_before = ticks.load(Ordering::Relaxed);
+        let ticks_before = ticks.load_relaxed();
         let started = Instant::now();
         for future in &mut futures {
             assert!(future.as_mut().poll(&mut context).is_pending());
         }
         let elapsed = started.elapsed().as_nanos();
-        let heartbeat_ticks = ticks.load(Ordering::Relaxed) - ticks_before;
+        let heartbeat_ticks = ticks.load_relaxed() - ticks_before;
         eprintln!(
             "registration_probe_multithread raw waiter_count={waiter_count} ns={elapsed} heartbeat_ticks={heartbeat_ticks}"
         );
@@ -261,19 +261,19 @@ async fn test_manual_multi_thread_waiter_registration_cost_probe() {
         drop(queue.try_pop().unwrap());
         assert_eq!(queue.usage(), (0, 0));
     }
-    running.store(0, Ordering::Relaxed);
+    running.store_relaxed(false);
     heartbeat.await.unwrap();
 }
 
 #[tokio::test]
 #[ignore = "manual contention probe; run with --ignored --nocapture"]
 async fn test_manual_capacity_wake_progress_probe() {
-    async fn wait_until(counter: &AtomicUsize, expected: usize, changed: &Notify) {
+    async fn wait_until(counter: &Atomic<usize>, expected: usize, changed: &Notify) {
         loop {
             let notified = changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if counter.load(Ordering::Acquire) >= expected {
+            if counter.load() >= expected {
                 return;
             }
             notified.await;
@@ -300,9 +300,9 @@ async fn test_manual_capacity_wake_progress_probe() {
                     queue
                         .try_push(text(&"f".repeat(128)))
                         .expect("probe starts with occupied capacity");
-                    let polls = Arc::new(AtomicUsize::new(0));
-                    let registered = Arc::new(AtomicUsize::new(0));
-                    let accepted = Arc::new(AtomicUsize::new(0));
+                    let polls = Arc::new(Atomic::<usize>::new(0));
+                    let registered = Arc::new(Atomic::<usize>::new(0));
+                    let accepted = Arc::new(Atomic::<usize>::new(0));
                     let poll_changed = Arc::new(Notify::new());
                     let registration_changed = Arc::new(Notify::new());
                     let accepted_changed = Arc::new(Notify::new());
@@ -322,19 +322,19 @@ async fn test_manual_capacity_wake_progress_probe() {
                             let mut pending = Box::pin(queue.push(message));
                             let mut saw_pending = false;
                             let result = poll_fn(|context| {
-                                polls.fetch_add(1, Ordering::AcqRel);
+                                polls.fetch_inc();
                                 poll_changed.notify_waiters();
                                 let result = pending.as_mut().poll(context);
                                 if result.is_pending() && !saw_pending {
                                     saw_pending = true;
-                                    registered.fetch_add(1, Ordering::AcqRel);
+                                    registered.fetch_inc();
                                     registration_changed.notify_waiters();
                                 }
                                 result
                             })
                             .await;
                             result.expect("queue stays open during measurement");
-                            accepted.fetch_add(1, Ordering::AcqRel);
+                            accepted.fetch_inc();
                             accepted_changed.notify_waiters();
                         }));
                     }
@@ -354,9 +354,9 @@ async fn test_manual_capacity_wake_progress_probe() {
                     for task in tasks {
                         task.await.expect("waiter task joins");
                     }
-                    poll_totals.push(polls.load(Ordering::Acquire));
+                    poll_totals.push(polls.load());
                     elapsed_micros.extend(round_latencies.iter().copied());
-                    assert_eq!(accepted.load(Ordering::Acquire), waiter_count);
+                    assert_eq!(accepted.load(), waiter_count);
                     drop(queue.try_pop().expect("drop last admitted message"));
                     assert_eq!(queue.usage(), (0, 0));
                     eprintln!(
@@ -392,23 +392,23 @@ async fn test_manual_multi_thread_queue_follow_up_progress_probe() {
             }
 
             let epoch = Instant::now();
-            let last_tick = Arc::new(AtomicUsize::new(0));
-            let max_tick_gap_ns = Arc::new(AtomicUsize::new(0));
-            let stop = Arc::new(AtomicUsize::new(0));
+            let last_tick = Arc::new(Atomic::<usize>::new(0));
+            let max_tick_gap_ns = Arc::new(Atomic::<usize>::new(0));
+            let stop = Arc::new(Atomic::new(false));
             let task_tick = last_tick.clone();
             let task_max_gap = max_tick_gap_ns.clone();
             let task_stop = stop.clone();
             let heartbeat = spawn(async move {
                 let mut previous = Instant::now();
-                while task_stop.load(Ordering::Acquire) == 0 {
+                while !task_stop.load() {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                     let now = Instant::now();
-                    task_max_gap.fetch_max(now.duration_since(previous).as_nanos() as usize, Ordering::AcqRel);
+                    task_max_gap.fetch_max(now.duration_since(previous).as_nanos() as usize);
                     previous = now;
-                    task_tick.store(epoch.elapsed().as_nanos() as usize, Ordering::Release);
+                    task_tick.store(epoch.elapsed().as_nanos() as usize);
                 }
             });
-            while last_tick.load(Ordering::Acquire) == 0 {
+            while last_tick.load() == 0 {
                 yield_now().await;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -417,11 +417,11 @@ async fn test_manual_multi_thread_queue_follow_up_progress_probe() {
             let cancel_ns = started.elapsed().as_nanos();
             yield_now().await;
             yield_now().await;
-            stop.store(1, Ordering::Release);
+            stop.store(true);
             heartbeat.await.unwrap();
             drop(queue.try_pop().unwrap());
             assert_eq!(queue.usage(), (0, 0));
-            let max_gap = max_tick_gap_ns.load(Ordering::Acquire);
+            let max_gap = max_tick_gap_ns.load();
             rounds.push(cancel_ns);
             eprintln!(
                 "queue_followup_probe_multithread waiters={waiter_count} round={round} cancel_ns={cancel_ns} heartbeat_max_gap_ns={max_gap}"
