@@ -16,11 +16,10 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use futures_util::poll;
-use tokio::spawn;
-use tokio::task::yield_now;
-
 use qubit_atomic::Atomic;
 use qubit_atomic::RmwOrder;
+use tokio::spawn;
+use tokio::task::yield_now;
 
 use super::WakeCounter;
 use super::text;
@@ -527,15 +526,12 @@ async fn test_manual_waiter_payload_diversity_probe() {
                                 counters
                                     .iter()
                                     .enumerate()
-                                    .all(|(index, counter)| index == expected
-                                        || counter.calls.load() == 0),
+                                    .all(|(index, counter)| index == expected || counter.calls.load() == 0),
                                 "only first fitting registration {expected} is selected; order={order} target={ratio_name}"
                             );
                         } else {
                             assert!(
-                                counters
-                                    .iter()
-                                    .all(|counter| counter.calls.load() == 0),
+                                counters.iter().all(|counter| counter.calls.load() == 0),
                                 "no ineligible waiter is reported as selected"
                             );
                         }
@@ -841,11 +837,7 @@ async fn test_manual_queue_follow_up_progress_probe() {
         watcher.join().expect("independent cancellation watchdog joins");
         stop_heartbeat.store(true);
         heartbeat.await.expect("heartbeat task joins");
-        (
-            elapsed,
-            max_gap_ns.load() as u128,
-            watchdog_timeout.load(),
-        )
+        (elapsed, max_gap_ns.load() as u128, watchdog_timeout.load())
     }
 
     let heartbeat_idle = heartbeat_baseline().await;

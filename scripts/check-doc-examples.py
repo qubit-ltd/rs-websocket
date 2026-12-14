@@ -231,6 +231,12 @@ def compile_mode(documents: dict[str, list[Example]], manifest: dict, mode: str,
                 # checkout instead of mixing local and registry Config types.
                 client_path = temp_root / f"qubit-websocket-config-source-{group_name}"
                 shutil.copytree(ROOT, client_path, ignore=shutil.ignore_patterns(".git", "target"))
+                atomic_path = temp_root / "rs-atomic"
+                if not atomic_path.exists():
+                    atomic_source = ROOT.parent / "rs-atomic"
+                    if not (atomic_source / "Cargo.toml").is_file():
+                        raise ExampleError(f"missing adjacent rs-atomic checkout: {atomic_source}")
+                    atomic_path.symlink_to(atomic_source, target_is_directory=True)
                 client_manifest = client_path / "Cargo.toml"
                 manifest_text = client_manifest.read_text(encoding="utf-8")
                 manifest_text = retarget_config_dependency(manifest_text, group_config_path)

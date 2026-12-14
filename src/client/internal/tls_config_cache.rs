@@ -285,11 +285,12 @@ mod tests {
     use std::process::Command;
     use std::process::Stdio;
     use std::sync::Arc;
-    use qubit_atomic::Atomic;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
     use std::time::Instant;
+
+    use qubit_atomic::Atomic;
 
     use super::TlsConfigCache;
     use super::build_root_store;

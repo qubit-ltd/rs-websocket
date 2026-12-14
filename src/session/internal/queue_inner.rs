@@ -8,8 +8,8 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
-use qubit_atomic::Atomic;
 
+use qubit_atomic::Atomic;
 use tokio::sync::Notify;
 
 use super::queue_state::QueueState;
@@ -224,8 +224,8 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Arc;
     use std::sync::Mutex;
-    use qubit_atomic::Atomic;
 
+    use qubit_atomic::Atomic;
     use tokio::sync::Notify;
 
     use super::super::queue_state::QueueState;

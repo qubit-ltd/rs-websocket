@@ -15,13 +15,12 @@ use std::time::Instant;
 
 use futures_util::future::poll_fn;
 use futures_util::poll;
+use qubit_atomic::Atomic;
 use tokio::spawn;
 use tokio::sync::Barrier;
 use tokio::sync::Notify;
 use tokio::task::yield_now;
 use tokio::time::timeout;
-
-use qubit_atomic::Atomic;
 
 use super::WakeCounter;
 use super::text;

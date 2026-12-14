@@ -20,9 +20,9 @@ use std::time::Duration;
 use futures_util::Sink;
 use futures_util::Stream;
 use futures_util::StreamExt;
+use qubit_atomic::Atomic;
 use tokio::sync::Notify;
 use tokio::sync::watch;
-use qubit_atomic::Atomic;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::BoundedQueue;

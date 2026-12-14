@@ -17,13 +17,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::future::poll_fn;
 use futures_util::poll;
+use qubit_atomic::Atomic;
 use tokio::spawn;
 use tokio::sync::Barrier;
 use tokio::sync::oneshot;
 use tokio::task::yield_now;
 use tokio::time::timeout;
-
-use qubit_atomic::Atomic;
 
 use crate::error::WsSendError;
 use crate::session::internal::BoundedQueue;
@@ -478,11 +477,7 @@ fn test_capacity_index_fast_path_selects_oldest_fitting_waiter() {
     }
     drop(queue.try_pop().expect("release all payload capacity"));
     assert!(counters[0].calls.load_seq_cst() > 0);
-    assert!(
-        counters[1..]
-            .iter()
-            .all(|counter| counter.calls.load_seq_cst() == 0)
-    );
+    assert!(counters[1..].iter().all(|counter| counter.calls.load_seq_cst() == 0));
     let mut first_context = Context::from_waker(&wakers[0]);
     assert_eq!(futures[0].as_mut().poll(&mut first_context), Poll::Ready(Ok(())));
 
@@ -568,10 +563,7 @@ fn test_close_wakes_all_registered_capacity_waiters() {
         let mut context = Context::from_waker(waker);
         assert!(future.as_mut().poll(&mut context).is_pending());
     }
-    let before: Vec<_> = counters
-        .iter()
-        .map(|counter| counter.calls.load_seq_cst())
-        .collect();
+    let before: Vec<_> = counters.iter().map(|counter| counter.calls.load_seq_cst()).collect();
     queue.close();
     for (index, (future, waker)) in futures.iter_mut().zip(&wakers).enumerate() {
         assert!(counters[index].calls.load_seq_cst() > before[index]);
