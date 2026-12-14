@@ -8,8 +8,7 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+use qubit_atomic::Atomic;
 
 use tokio::sync::Notify;
 
@@ -35,7 +34,7 @@ pub(super) struct QueueInner {
     pub(super) readable: Notify,
     /// Supplies identifiers for waiter entries. This counter identifies
     /// entries; it does not synchronize capacity or queue state.
-    pub(super) next_waiter_id: AtomicUsize,
+    pub(super) next_waiter_id: Atomic<usize>,
 }
 
 impl QueueInner {
@@ -52,7 +51,7 @@ impl QueueInner {
     ///
     /// - `bytes`: Logical payload bytes the pending message needs to reserve.
     pub(super) fn register_waiter(self: &Arc<Self>, bytes: usize) -> WaiterRegistration {
-        let id = self.next_waiter_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.next_waiter_id.relaxed().fetch_inc();
         let notify = Arc::new(Notify::new());
         let mut state = self.state.lock().expect("queue mutex poisoned");
         state.waiters.insert(
@@ -225,7 +224,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicUsize;
+    use qubit_atomic::Atomic;
 
     use tokio::sync::Notify;
 
@@ -261,7 +260,7 @@ mod tests {
             max_bytes,
             state: Mutex::new(state),
             readable: Notify::new(),
-            next_waiter_id: AtomicUsize::new(entries.len()),
+            next_waiter_id: Atomic::new(entries.len()),
         }
     }
 

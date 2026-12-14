@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use qubit_atomic::Atomic;
 use tokio::sync::Notify;
 
 use super::envelope::Envelope;
@@ -61,7 +62,7 @@ impl BoundedQueue {
                     waiter_index_active: false,
                 }),
                 readable: Notify::new(),
-                next_waiter_id: std::sync::atomic::AtomicUsize::new(0),
+                next_waiter_id: Atomic::new(0),
             }),
         }
     }
@@ -266,7 +267,6 @@ impl BoundedQueue {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::Ordering;
 
     use super::BoundedQueue;
     use crate::ws_message::WsMessage;
@@ -274,14 +274,14 @@ mod tests {
     #[tokio::test]
     async fn test_queued_fast_path_does_not_register_waiter() {
         let queue = BoundedQueue::new(1, 64);
-        let before = queue.inner.next_waiter_id.load(Ordering::Relaxed);
+        let before = queue.inner.next_waiter_id.load_relaxed();
 
         queue
             .push_recoverable(WsMessage::Text("x".to_owned()))
             .await
             .expect("message fits");
 
-        assert_eq!(queue.inner.next_waiter_id.load(Ordering::Relaxed), before);
+        assert_eq!(queue.inner.next_waiter_id.load_relaxed(), before);
         assert_eq!(
             queue.try_pop().expect("queued message").into_item(),
             WsMessage::Text("x".to_owned())
@@ -293,7 +293,7 @@ mod tests {
     async fn test_queued_fast_path_closed_queue_returns_message_without_registration() {
         let queue = BoundedQueue::new(1, 64);
         queue.close();
-        let before = queue.inner.next_waiter_id.load(Ordering::Relaxed);
+        let before = queue.inner.next_waiter_id.load_relaxed();
         let message = WsMessage::Text("x".to_owned());
 
         let failure = queue
@@ -303,7 +303,7 @@ mod tests {
 
         assert_eq!(failure.kind(), crate::error::WsSendError::Closed);
         assert_eq!(failure.into_message(), message);
-        assert_eq!(queue.inner.next_waiter_id.load(Ordering::Relaxed), before);
+        assert_eq!(queue.inner.next_waiter_id.load_relaxed(), before);
         assert_eq!(queue.usage(), (0, 0));
     }
 

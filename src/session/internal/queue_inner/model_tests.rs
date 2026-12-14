@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicUsize;
 
+use qubit_atomic::Atomic;
 use tokio::sync::Notify;
 
 use super::super::queue_state::QueueState;
@@ -105,7 +105,7 @@ impl Harness {
                     waiter_index_active: false,
                 }),
                 readable: Notify::new(),
-                next_waiter_id: AtomicUsize::new(0),
+                next_waiter_id: Atomic::new(0),
             }),
             waiters: BTreeMap::new(),
             reservations: BTreeMap::new(),
@@ -137,7 +137,7 @@ impl Harness {
         match *op {
             Op::Register { bytes } => {
                 let guard = self.inner.register_waiter(bytes);
-                let id = self.inner.next_waiter_id.load(std::sync::atomic::Ordering::Relaxed) - 1;
+                let id = self.inner.next_waiter_id.load_relaxed() - 1;
                 self.waiters.insert(id, (bytes, guard));
                 self.expected_waiters.push(WaiterModel {
                     id,

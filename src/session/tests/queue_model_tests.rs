@@ -11,14 +11,13 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Wake;
 use std::task::Waker;
 
 use bytes::Bytes;
+use qubit_atomic::Atomic;
 
 use crate::error::WsSendError;
 use crate::session::internal::BoundedQueue;
@@ -41,15 +40,15 @@ enum QueueOp {
 
 #[derive(Default)]
 struct NoopWake {
-    calls: AtomicUsize,
+    calls: Atomic<usize>,
 }
 
 impl Wake for NoopWake {
     fn wake(self: Arc<Self>) {
-        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.calls.relaxed().fetch_inc();
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.calls.relaxed().fetch_inc();
     }
 }
 
