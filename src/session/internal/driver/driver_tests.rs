@@ -12,9 +12,6 @@ use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Waker;
@@ -25,6 +22,7 @@ use futures_util::Stream;
 use futures_util::StreamExt;
 use tokio::sync::Notify;
 use tokio::sync::watch;
+use qubit_atomic::Atomic;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::BoundedQueue;
@@ -62,10 +60,10 @@ async fn test_control_flood_yields_to_writer_within_one_driver_poll() {
         close_seen: Arc::new(Notify::new()),
         flush_seen: Arc::new(Notify::new()),
     };
-    let frames = Arc::new(AtomicUsize::new(0));
+    let frames: Arc<Atomic<usize>> = Arc::new(Atomic::new(0));
     let observed_frames = frames.clone();
     let stream = futures_util::stream::poll_fn(move |_| {
-        let frame = observed_frames.fetch_add(1, Ordering::Relaxed);
+        let frame = observed_frames.relaxed().fetch_inc();
         if frame >= 1024 {
             return Poll::Pending;
         }
@@ -103,7 +101,7 @@ async fn test_control_flood_yields_to_writer_within_one_driver_poll() {
         "a mixed ready Ping/Pong stream must yield to the writer in one poll"
     );
     assert!(
-        frames.load(Ordering::Relaxed) <= 64,
+        frames.load_relaxed() <= 64,
         "writer progress must precede frame exhaustion"
     );
 }
@@ -128,10 +126,10 @@ async fn test_control_flood_yields_while_inbound_queue_is_full() {
         close_seen: Arc::new(Notify::new()),
         flush_seen: Arc::new(Notify::new()),
     };
-    let frames = Arc::new(AtomicUsize::new(0));
+    let frames: Arc<Atomic<usize>> = Arc::new(Atomic::new(0));
     let observed_frames = frames.clone();
     let stream = futures_util::stream::poll_fn(move |_| {
-        let frame = observed_frames.fetch_add(1, Ordering::Relaxed);
+        let frame = observed_frames.relaxed().fetch_inc();
         if frame >= 1024 {
             return Poll::Pending;
         }
@@ -167,7 +165,7 @@ async fn test_control_flood_yields_while_inbound_queue_is_full() {
         "the reader waiting on inbound capacity must yield to the writer"
     );
     assert!(
-        frames.load(Ordering::Relaxed) <= 65,
+        frames.load_relaxed() <= 65,
         "writer progress must precede frame exhaustion"
     );
 }
@@ -188,10 +186,10 @@ async fn test_control_flood_yields_after_local_close_is_published() {
         close_seen: Arc::new(Notify::new()),
         flush_seen: Arc::new(Notify::new()),
     };
-    let frames = Arc::new(AtomicUsize::new(0));
+    let frames: Arc<Atomic<usize>> = Arc::new(Atomic::new(0));
     let observed_frames = frames.clone();
     let stream = futures_util::stream::poll_fn(move |_| {
-        let frame = observed_frames.fetch_add(1, Ordering::Relaxed);
+        let frame = observed_frames.relaxed().fetch_inc();
         if frame >= 1024 {
             Poll::Pending
         } else {
@@ -224,7 +222,7 @@ async fn test_control_flood_yields_after_local_close_is_published() {
         "a published local close must not let ready control frames starve the writer"
     );
     assert!(
-        frames.load(Ordering::Relaxed) <= 64,
+        frames.load_relaxed() <= 64,
         "writer progress must precede frame exhaustion"
     );
 }
@@ -376,13 +374,13 @@ async fn test_control_frames_do_not_extend_inbound_deadline() {
             .try_push(WsMessage::Text("full".into()))
             .expect("the queue is full before the waiting message");
         let started = std::time::Instant::now();
-        let controls = Arc::new(AtomicUsize::new(0));
+        let controls: Arc<Atomic<usize>> = Arc::new(Atomic::new(0));
         let controls_seen = controls.clone();
         let mut stream = futures_util::stream::poll_fn(move |_| {
             if started.elapsed() >= Duration::from_secs(1) {
                 return Poll::Ready(Some(Err(TungsteniteError::ConnectionClosed)));
             }
-            controls_seen.fetch_add(1, Ordering::Relaxed);
+            controls_seen.relaxed().fetch_inc();
             Poll::Ready(Some(Ok(Message::Ping(Vec::new().into()))))
         });
         let (close_tx, mut close_rx) = watch::channel(None);
@@ -398,7 +396,7 @@ async fn test_control_frames_do_not_extend_inbound_deadline() {
         )
         .await;
 
-        let controls = controls.load(Ordering::Relaxed);
+        let controls = controls.load_relaxed();
         assert!(controls > 0, "the probe must process ready control frames");
         eprintln!(
             "controlled ready stream: controls={controls}, elapsed={:?}",
@@ -881,7 +879,7 @@ async fn test_closed_outbound_without_close_request_is_internal_error() {
     assert_eq!(result, Some(SessionFailure::new(WsErrorKind::Internal)));
 }
 
-struct DropProbeStream(Arc<AtomicBool>);
+struct DropProbeStream(Arc<Atomic<bool>>);
 
 impl Stream for DropProbeStream {
     type Item = Result<Message, TungsteniteError>;
@@ -893,7 +891,7 @@ impl Stream for DropProbeStream {
 
 impl Drop for DropProbeStream {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.store_seq_cst(true);
     }
 }
 
@@ -909,7 +907,7 @@ impl Stream for PanickingStream {
 
 struct DropProbeSink {
     terminal: Arc<Mutex<Option<TerminalState>>>,
-    dropped: Arc<AtomicBool>,
+    dropped: Arc<Atomic<bool>>,
 }
 
 impl Sink<Message> for DropProbeSink {
@@ -938,13 +936,13 @@ impl Drop for DropProbeSink {
             self.terminal.lock().expect("terminal mutex poisoned").is_none(),
             "writer future must be dropped before terminal publication"
         );
-        self.dropped.store(true, Ordering::SeqCst);
+        self.dropped.store_seq_cst(true);
     }
 }
 
 struct TerminalDropProbeStream {
     terminal: Arc<Mutex<Option<TerminalState>>>,
-    dropped: Arc<AtomicBool>,
+    dropped: Arc<Atomic<bool>>,
 }
 
 impl Stream for TerminalDropProbeStream {
@@ -961,7 +959,7 @@ impl Drop for TerminalDropProbeStream {
             self.terminal.lock().expect("terminal mutex poisoned").is_none(),
             "reader future must be dropped before terminal publication"
         );
-        self.dropped.store(true, Ordering::SeqCst);
+        self.dropped.store_seq_cst(true);
     }
 }
 
@@ -974,7 +972,7 @@ async fn test_driver_drops_reader_before_publishing_writer_first_terminal() {
     let (close_tx, _close_keepalive) = watch::channel(None);
     let terminal = Arc::new(Mutex::new(None));
     let terminal_changed = Arc::new(Notify::new());
-    let reader_dropped = Arc::new(AtomicBool::new(false));
+    let reader_dropped = Arc::new(Atomic::new(false));
     let sink = ControlledSink {
         state: Arc::new(Mutex::new(SinkState::default())),
         poll_ready_seen: Arc::new(Notify::new()),
@@ -1009,7 +1007,7 @@ async fn test_driver_drops_reader_before_publishing_writer_first_terminal() {
             kind: WsErrorKind::Internal
         })
     );
-    assert!(reader_dropped.load(Ordering::SeqCst));
+    assert!(reader_dropped.load_seq_cst());
 }
 
 #[tokio::test]
@@ -1019,7 +1017,7 @@ async fn test_reader_poll_panic_is_published_as_internal_error() {
     let (_close_tx, close_rx) = watch::channel(None);
     let (close_tx, _close_keepalive) = watch::channel(None);
     let terminal = Arc::new(Mutex::new(None));
-    let writer_dropped = Arc::new(AtomicBool::new(false));
+    let writer_dropped = Arc::new(Atomic::new(false));
 
     run_parts(
         DropProbeSink {
@@ -1051,7 +1049,7 @@ async fn test_reader_poll_panic_is_published_as_internal_error() {
             kind: WsErrorKind::Internal
         })
     );
-    assert!(writer_dropped.load(Ordering::SeqCst));
+    assert!(writer_dropped.load_seq_cst());
 }
 
 #[tokio::test]
@@ -1064,7 +1062,7 @@ async fn test_writer_poll_panic_is_published_as_internal_error() {
     let (_close_tx, close_rx) = watch::channel(None);
     let (close_tx, _close_keepalive) = watch::channel(None);
     let terminal = Arc::new(Mutex::new(None));
-    let reader_dropped = Arc::new(AtomicBool::new(false));
+    let reader_dropped = Arc::new(Atomic::new(false));
 
     run_parts(
         ControlledSink {
@@ -1104,7 +1102,7 @@ async fn test_writer_poll_panic_is_published_as_internal_error() {
             kind: WsErrorKind::Internal
         })
     );
-    assert!(reader_dropped.load(Ordering::SeqCst));
+    assert!(reader_dropped.load_seq_cst());
 }
 
 #[tokio::test]
@@ -1114,7 +1112,7 @@ async fn test_reader_first_timeout_drops_writer_before_terminal_publication() {
     let (_close_tx, close_rx) = watch::channel(None);
     let (close_tx, _close_keepalive) = watch::channel(None);
     let terminal = Arc::new(Mutex::new(None));
-    let writer_dropped = Arc::new(AtomicBool::new(false));
+    let writer_dropped = Arc::new(Atomic::new(false));
 
     run_parts(
         DropProbeSink {
@@ -1146,7 +1144,7 @@ async fn test_reader_first_timeout_drops_writer_before_terminal_publication() {
             kind: WsErrorKind::Timeout
         })
     );
-    assert!(writer_dropped.load(Ordering::SeqCst));
+    assert!(writer_dropped.load_seq_cst());
 }
 
 #[tokio::test]
@@ -1477,8 +1475,8 @@ async fn test_continuous_ping_allows_outbound_progress() {
     let (peer_closed_tx, peer_closed) = watch::channel(None::<Option<u16>>);
     let (_close_tx, close) = watch::channel(None::<CloseRequest>);
     let events = Arc::new(Mutex::new(Vec::new()));
-    let ping_flushes = Arc::new(AtomicUsize::new(0));
-    let business_started = Arc::new(AtomicBool::new(false));
+    let ping_flushes = Arc::new(Atomic::new(0));
+    let business_started = Arc::new(Atomic::new(false));
     let sink = ContinuousPingSink {
         ping: ping.clone(),
         peer_closed: peer_closed_tx,
@@ -1515,7 +1513,7 @@ async fn test_continuous_ping_allows_outbound_progress() {
         .filter(|event| **event == "ping_flush")
         .count();
     assert_eq!(result, None);
-    let observed_ping_flushes = ping_flushes.load(Ordering::SeqCst);
+    let observed_ping_flushes = ping_flushes.load_seq_cst();
     assert!((1..=MAX_PINGS).contains(&observed_ping_flushes));
     assert_eq!(flush_count, observed_ping_flushes);
     assert!(
@@ -1647,8 +1645,8 @@ struct ContinuousPingSink {
     ping: Arc<Notify>,
     peer_closed: watch::Sender<Option<Option<u16>>>,
     events: Arc<Mutex<Vec<String>>>,
-    ping_flushes: Arc<AtomicUsize>,
-    business_started: Arc<AtomicBool>,
+    ping_flushes: Arc<Atomic<usize>>,
+    business_started: Arc<Atomic<bool>>,
     queue: BoundedQueue,
     max_ping_flushes: usize,
 }
@@ -1669,7 +1667,7 @@ impl Sink<Message> for ContinuousPingSink {
         events.push(format!("start_send:{text}:{},{}", usage.0, usage.1));
         let sent_count = events.iter().filter(|event| event.starts_with("start_send:")).count();
         drop(events);
-        self.business_started.store(true, Ordering::SeqCst);
+        self.business_started.store_seq_cst(true);
         if sent_count == 2 {
             self.peer_closed
                 .send(Some(None))
@@ -1679,13 +1677,13 @@ impl Sink<Message> for ContinuousPingSink {
     }
 
     fn poll_flush(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        let is_ping_flush = !self.business_started.load(Ordering::SeqCst);
+        let is_ping_flush = !self.business_started.load_seq_cst();
         self.events
             .lock()
             .expect("event log mutex poisoned")
             .push(if is_ping_flush { "ping_flush" } else { "flush" }.to_owned());
         if is_ping_flush {
-            let count = self.ping_flushes.fetch_add(1, Ordering::SeqCst);
+            let count = self.ping_flushes.seq_cst().fetch_inc();
             if count + 1 < self.max_ping_flushes {
                 self.ping.notify_one();
             }
