@@ -174,7 +174,7 @@ def run(websocket_arg: str, output_arg: str, *, mode: str,
     patch_section = (f'\n[patch.crates-io]\ntungstenite = {{ git = {json.dumps(PATCH_URL)}, '
                      f'rev = {json.dumps(PATCH_REV)} }}\n' if mode == "patched" else "")
     manifest = (f'[package]\nname = "qubit-websocket-consumer-probe"\nversion = "0.1.0"\n'
-                f'edition = "2024"\nrust-version = "1.94"\n\n[workspace]\n\n[dependencies]\n'
+                f'edition = "2024"\nrust-version = "1.100.1"\n\n[workspace]\n\n[dependencies]\n'
                 f'qubit-websocket = {{ path = {json.dumps(str(websocket))}, default-features = false }}\n'
                 f'{backend_constraints}base64 = "^0.22"\nsha1 = "^0.10"\n'
                 f'tokio = {{ version = "^1.54", features = ["net", "rt-multi-thread", "macros", '
