@@ -43,7 +43,7 @@ The `patched` source and unpacked-package paths have been verified to pass, and 
 
 ## Prepare a service client
 
-Add the client and the types used to construct headers and TLS trust stores as direct dependencies. Use the same Rust toolchain as the crate (Rust 1.94 or newer):
+Add the client and the types used to construct headers and TLS trust stores as direct dependencies. Use the same Rust toolchain as the crate (Rust 1.100.1 or newer):
 
 ```toml
 [dependencies]

@@ -17,7 +17,7 @@ jobs:
         run: bash .infra/lib/prepare-review-dependencies.sh
       - name: Verify pinned local path dependencies
         run: bash .infra/lib/prepare-review-dependencies.sh --check-locked
-      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: dtolnay/rust-toolchain@1.100.1
       - name: Test validation scripts
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'
       - name: Test patched and historical source consumers

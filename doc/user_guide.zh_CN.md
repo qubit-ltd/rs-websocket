@@ -43,7 +43,7 @@ python3 scripts/check-consumer-registry.py --websocket /absolute/path/to/unpacke
 
 ## 为 worker 准备依赖
 
-除了客户端 crate，构造请求头和 TLS 根证书时还需要将相应类型作为直接依赖。项目要求 Rust 1.94 或更新版本：
+除了客户端 crate，构造请求头和 TLS 根证书时还需要将相应类型作为直接依赖。项目要求 Rust 1.100.1 或更新版本：
 
 ```toml
 [dependencies]
