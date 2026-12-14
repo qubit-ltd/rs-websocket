@@ -2,7 +2,7 @@
 name = "qubit-websocket"
 version = "0.3.3"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.100.1"
 authors = ["Haixing Hu <starfish.hu@gmail.com>"]
 license = "Apache-2.0"
 repository = "https://github.com/qubit-ltd/rs-websocket"
@@ -46,11 +46,16 @@ path = "tests/fixtures/consumer/tests/handshake_tests/root_contract.rs"
 [workspace]
 resolver = "3"
 
+[workspace.metadata.rs-infra.path-dependencies."../rs-atomic"]
+git = "https://github.com/qubit-ltd/rs-atomic.git"
+branch = "dev-starfish"
+
 [features]
 default = []
 config = ["dep:qubit-config"]
 
 [dependencies]
+qubit-atomic = { version = "^0.19", path = "../rs-atomic" }
 bytes = "^1.11"
 futures-util = { version = "^0.3", features = ["sink"] }
 http = "^1.5"
