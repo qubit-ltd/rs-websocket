@@ -285,8 +285,7 @@ mod tests {
     use std::process::Command;
     use std::process::Stdio;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::Atomic;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
@@ -696,20 +695,20 @@ mod tests {
     #[tokio::test]
     async fn test_cancelled_get_keeps_blocking_build_serialized() {
         let cache = Arc::new(TlsConfigCache::default());
-        let active = Arc::new(AtomicUsize::new(0));
-        let maximum = Arc::new(AtomicUsize::new(0));
+        let active = Arc::new(Atomic::new(0usize));
+        let maximum = Arc::new(Atomic::new(0usize));
         let active_hook = Arc::clone(&active);
         let maximum_hook = Arc::clone(&maximum);
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         *cache.build_hook.lock().expect("build hook lock") = Some(Box::new(move || {
-            let current = active_hook.fetch_add(1, Ordering::SeqCst) + 1;
-            maximum_hook.fetch_max(current, Ordering::SeqCst);
+            let current = active_hook.seq_cst().fetch_inc() + 1;
+            maximum_hook.seq_cst().fetch_max(current);
             let _ = entered_tx.send(());
             release_rx
                 .recv_timeout(Duration::from_secs(3))
                 .expect("watchdog releases serialized build");
-            active_hook.fetch_sub(1, Ordering::SeqCst);
+            active_hook.seq_cst().fetch_dec();
         }));
 
         let first = tokio::spawn({
@@ -733,7 +732,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(maximum.load(Ordering::SeqCst), 1, "one build may be active per cache");
+        assert_eq!(maximum.load_seq_cst(), 1, "one build may be active per cache");
         let _ = release_tx.send(());
 
         let mut configs = Vec::new();
@@ -747,7 +746,7 @@ mod tests {
             );
         }
         assert!(configs[1..].iter().all(|config| Arc::ptr_eq(&configs[0], config)));
-        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(active.load_seq_cst(), 0);
     }
 
     #[tokio::test]
