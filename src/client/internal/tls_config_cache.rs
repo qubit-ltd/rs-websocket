@@ -485,7 +485,8 @@ mod tests {
             for waiter in &mut waiters {
                 assert!(futures_util::poll!(waiter.as_mut()).is_pending());
             }
-            // Simulate the gate owner completing the first build after all waiters missed.
+            // Simulate the gate owner completing the first build after all
+            // waiters missed.
             let warm = cache.get_sync().expect("populate while waiters queue");
             let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
             let (release_tx, release_rx) = mpsc::channel();
@@ -527,6 +528,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn test_provider_change_replaces_cached_configuration() {
         let cache = TlsConfigCache::default();
         let roots = WsTrustRoots::Default;
@@ -588,6 +590,7 @@ mod tests {
 
     #[test]
     #[ignore = "run only in an isolated provider transition subprocess"]
+    #[allow(deprecated)]
     fn test_provider_transition_child() {
         assert_eq!(std::env::var(PROVIDER_TRANSITION_CHILD_ENV).as_deref(), Ok("1"));
         assert!(rustls::crypto::CryptoProvider::get_default().is_none());

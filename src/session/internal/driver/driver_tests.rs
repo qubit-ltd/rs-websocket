@@ -76,7 +76,7 @@ async fn test_control_flood_yields_to_writer_within_one_driver_poll() {
     });
     let (close_tx, close) = watch::channel(None);
     let terminal = Arc::new(Mutex::new(None));
-    let mut driver = Box::pin(run_parts(
+    let mut driver = std::pin::pin!(run_parts(
         sink,
         stream,
         DriverContext {
@@ -140,7 +140,7 @@ async fn test_control_flood_yields_while_inbound_queue_is_full() {
         }
     });
     let (close_tx, close) = watch::channel(None);
-    let mut driver = Box::pin(run_parts(
+    let mut driver = std::pin::pin!(run_parts(
         sink,
         stream,
         DriverContext {
@@ -197,7 +197,7 @@ async fn test_control_flood_yields_after_local_close_is_published() {
         }
     });
     let (close_tx, close) = watch::channel(Some(CloseRequest::Local));
-    let mut driver = Box::pin(run_parts(
+    let mut driver = std::pin::pin!(run_parts(
         sink,
         stream,
         DriverContext {
@@ -1177,7 +1177,7 @@ async fn test_closed_close_signal_without_request_is_internal_error() {
 
 #[tokio::test]
 async fn test_peer_close_waits_for_writer_result_before_selecting_termination() {
-    let mut writer = Box::pin(async { Ok(Some(SessionFailure::new(WsErrorKind::Transport))) });
+    let mut writer = std::pin::pin!(async { Ok(Some(SessionFailure::new(WsErrorKind::Transport))) });
     assert_eq!(
         complete_after_reader(
             ReadResult::Closed(Some(1000)),
@@ -1244,7 +1244,7 @@ fn test_writer_first_uses_peer_close_snapshot() {
 
 #[tokio::test]
 async fn test_peer_close_drops_writer_when_close_wait_expires() {
-    let mut writer = Box::pin(std::future::pending::<Result<Option<SessionFailure>, ()>>());
+    let mut writer = std::pin::pin!(std::future::pending::<Result<Option<SessionFailure>, ()>>());
     assert_eq!(
         complete_after_reader(
             ReadResult::Closed(Some(1000)),
@@ -1261,7 +1261,7 @@ async fn test_peer_close_drops_writer_when_close_wait_expires() {
 
 #[tokio::test]
 async fn test_writer_panic_is_internal_error() {
-    let mut writer = Box::pin(async { Err(()) });
+    let mut writer = std::pin::pin!(async { Err(()) });
     assert_eq!(
         complete_after_reader(
             ReadResult::Closed(Some(1000)),
@@ -1872,7 +1872,7 @@ async fn test_inflight_message_budget_backpressure() {
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
     let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
     let ping = Notify::new();
-    let mut send = Box::pin(send_envelope(
+    let mut send = std::pin::pin!(send_envelope(
         &mut sink,
         envelope,
         &mut close,
@@ -1912,7 +1912,7 @@ async fn test_inflight_byte_budget_backpressure() {
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
     let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
     let ping = Notify::new();
-    let mut send = Box::pin(send_envelope(
+    let mut send = std::pin::pin!(send_envelope(
         &mut sink,
         envelope,
         &mut close,
@@ -1949,7 +1949,7 @@ async fn test_inflight_flush_completion_releases_both_budgets() {
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
     let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
     let ping = Notify::new();
-    let mut send = Box::pin(send_envelope(
+    let mut send = std::pin::pin!(send_envelope(
         &mut sink,
         envelope,
         &mut close,
@@ -1991,7 +1991,7 @@ async fn test_inflight_ping_preserves_budget_until_flush_completes() {
     let ping = Notify::new();
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
     let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
-    let mut send = Box::pin(send_envelope(
+    let mut send = std::pin::pin!(send_envelope(
         &mut sink,
         envelope,
         &mut close,
@@ -2252,7 +2252,7 @@ async fn test_inflight_local_close_releases_budget_after_peer_ack() {
     let (close_tx, mut close) = watch::channel(None::<CloseRequest>);
     let (peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
     let ping = Notify::new();
-    let mut send = Box::pin(send_envelope(
+    let mut send = std::pin::pin!(send_envelope(
         &mut sink,
         envelope,
         &mut close,
@@ -2309,7 +2309,7 @@ async fn test_inflight_peer_close_releases_budget_after_flush_exit() {
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
     let (peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
     let ping = Notify::new();
-    let mut send = Box::pin(send_envelope(
+    let mut send = std::pin::pin!(send_envelope(
         &mut sink,
         envelope,
         &mut close,
@@ -2356,7 +2356,7 @@ async fn test_inflight_no_progress_timeout_releases_budget() {
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
     let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
     let ping = Notify::new();
-    let mut send = Box::pin(send_envelope(
+    let mut send = std::pin::pin!(send_envelope(
         &mut sink,
         envelope,
         &mut close,
@@ -2397,7 +2397,7 @@ async fn test_inflight_flush_error_releases_budget() {
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
     let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
     let ping = Notify::new();
-    let mut send = Box::pin(send_envelope(
+    let mut send = std::pin::pin!(send_envelope(
         &mut sink,
         envelope,
         &mut close,
@@ -2438,21 +2438,22 @@ async fn test_inflight_cancel_releases_budget() {
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
     let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
     let ping = Notify::new();
-    let mut send = Box::pin(send_envelope(
-        &mut sink,
-        envelope,
-        &mut close,
-        &mut peer_closed,
-        &ping,
-        Duration::from_secs(5),
-        Duration::from_secs(1),
-        CapacityLimits::default(),
-    ));
+    {
+        let mut send = std::pin::pin!(send_envelope(
+            &mut sink,
+            envelope,
+            &mut close,
+            &mut peer_closed,
+            &ping,
+            Duration::from_secs(5),
+            Duration::from_secs(1),
+            CapacityLimits::default(),
+        ));
 
-    assert!(futures_util::poll!(send.as_mut()).is_pending());
-    assert_started_pending_flush(&state);
-    assert_eq!(queue.usage(), (1, 7));
-    drop(send);
+        assert!(futures_util::poll!(send.as_mut()).is_pending());
+        assert_started_pending_flush(&state);
+        assert_eq!(queue.usage(), (1, 7));
+    }
     assert_eq!(queue.usage(), (0, 0));
     queue
         .try_push(WsMessage::Text("x".to_owned()))
@@ -2472,7 +2473,9 @@ async fn test_controlled_flush_failure_is_transport_error() {
         flush_seen: Arc::new(Notify::new()),
     };
     let mut writer =
-        Box::pin(async move { Ok(timeout_flush(&mut sink, Duration::from_secs(1), CapacityLimits::default()).await) });
+        std::pin::pin!(
+            async move { Ok(timeout_flush(&mut sink, Duration::from_secs(1), CapacityLimits::default()).await) }
+        );
     assert_eq!(
         complete_after_reader(
             ReadResult::Closed(Some(1000)),
@@ -2499,10 +2502,9 @@ async fn test_controlled_pending_flush_is_timeout() {
         close_seen: Arc::new(Notify::new()),
         flush_seen: Arc::new(Notify::new()),
     };
-    let mut writer =
-        Box::pin(
-            async move { Ok(timeout_flush(&mut sink, Duration::from_millis(10), CapacityLimits::default()).await) },
-        );
+    let mut writer = std::pin::pin!(async move {
+        Ok(timeout_flush(&mut sink, Duration::from_millis(10), CapacityLimits::default()).await)
+    },);
     assert_eq!(
         complete_after_reader(
             ReadResult::Closed(Some(1000)),

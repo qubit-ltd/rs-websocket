@@ -334,8 +334,8 @@ fn test_capacity_waiters_wake_one_that_fits_mixed_byte_budget() {
     let small_waker = Waker::from(small_count.clone());
     let mut large_context = Context::from_waker(&large_waker);
     let mut small_context = Context::from_waker(&small_waker);
-    let mut larger = Box::pin(queue.push(text(&"l".repeat(65))));
-    let mut smaller = Box::pin(queue.push(text("s")));
+    let mut larger = std::pin::pin!(queue.push(text(&"l".repeat(65))));
+    let mut smaller = std::pin::pin!(queue.push(text("s")));
     assert!(larger.as_mut().poll(&mut large_context).is_pending());
     assert!(smaller.as_mut().poll(&mut small_context).is_pending());
     let before_small = small_count.calls.load_seq_cst();
@@ -521,13 +521,14 @@ fn test_capacity_index_close_broadcasts_to_all_registered_waiters() {
 async fn test_cancelling_selected_waiter_passes_wake_to_next_waiter() {
     let queue = BoundedQueue::new(1, 1);
     queue.try_push(text("x")).expect("fill queue");
-    let mut first = Box::pin(queue.push(text("a")));
-    let mut second = Box::pin(queue.push(text("b")));
-    assert!(poll!(first.as_mut()).is_pending());
-    assert!(poll!(second.as_mut()).is_pending());
+    let mut second = std::pin::pin!(queue.push(text("b")));
+    {
+        let mut first = std::pin::pin!(queue.push(text("a")));
+        assert!(poll!(first.as_mut()).is_pending());
+        assert!(poll!(second.as_mut()).is_pending());
 
-    drop(queue.try_pop().expect("release capacity"));
-    drop(first);
+        drop(queue.try_pop().expect("release capacity"));
+    }
     assert!(
         poll!(second.as_mut()).is_ready(),
         "cancellation transfers the only available wake"
@@ -651,7 +652,7 @@ async fn test_waiting_push_does_not_reserve_only_one_capacity_budget() {
     let queue = BoundedQueue::new(2, 1);
     queue.try_push(text("a")).expect("occupy byte budget");
 
-    let mut waiting = Box::pin(queue.push(text("b")));
+    let mut waiting = std::pin::pin!(queue.push(text("b")));
     assert!(poll!(waiting.as_mut()).is_pending());
 
     assert_eq!(queue.usage(), (1, 1));

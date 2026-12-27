@@ -165,8 +165,8 @@ fn test_queue_model_real_queue_traces() {
             assert_usage(&queue, &live, &format!("seed={seed} trace={trace:?}"));
         }
 
-        // Register more senders than the selector threshold while both budgets are
-        // occupied.
+        // Register more senders than the selector threshold while both budgets
+        // are occupied.
         for offset in 0..129 {
             let id = 100 + offset;
             let bytes = 3 + ((seed.wrapping_add(offset as u64 * 17)) as usize % 14);
@@ -210,7 +210,8 @@ fn test_queue_model_real_queue_traces() {
         assert_eq!(queue.try_push(message(301, 3)), Err(WsSendError::Backpressure));
         assert_usage(&queue, &live, &format!("seed={seed} full try push"));
 
-        // Pop does not release the reservation while the caller retains its envelope.
+        // Pop does not release the reservation while the caller retains its
+        // envelope.
         trace.push(QueueOp::PopHold);
         let first = queue.try_pop().expect("first queued envelope");
         let first_id = fifo.pop_front().unwrap();
@@ -223,8 +224,8 @@ fn test_queue_model_real_queue_traces() {
         live.remove(&first_id);
         assert_usage(&queue, &live, &format!("seed={seed} after envelope drop"));
 
-        // A competing immediate sender consumes the released capacity before the
-        // notified sender is polled.
+        // A competing immediate sender consumes the released capacity before
+        // the notified sender is polled.
         let competitor = 300;
         let competitor_bytes = 3;
         trace.push(QueueOp::TryPush {
@@ -260,7 +261,8 @@ fn test_queue_model_real_queue_traces() {
                 .all(|(_, _, selected)| !selected)
         );
 
-        // Drain in actual FIFO order and drop each envelope to feed the next sender.
+        // Drain in actual FIFO order and drop each envelope to feed the next
+        // sender.
         while let Some(expected_id) = fifo.front().copied() {
             trace.push(QueueOp::PopHold);
             let envelope = queue.try_pop().expect("reference FIFO item has a real envelope");
@@ -312,8 +314,8 @@ fn test_queue_model_real_queue_traces() {
             assert_usage(&queue, &live, &format!("seed={seed} trace={trace:?}"));
         }
 
-        // Close broadcasts to every remaining pending future. Completed futures are
-        // removed below.
+        // Close broadcasts to every remaining pending future. Completed futures
+        // are removed below.
         track(&mut trace, QueueOp::Close);
         queue.close();
         queue.close();
@@ -333,8 +335,8 @@ fn test_queue_model_real_queue_traces() {
                 "close resolves waiter id={id} seed={seed} trace={trace:?}"
             );
         }
-        // The queue drops its queued envelopes on close; caller-held envelopes retain
-        // their budgets.
+        // The queue drops its queued envelopes on close; caller-held envelopes
+        // retain their budgets.
         for id in fifo.drain(..) {
             live.remove(&id);
         }

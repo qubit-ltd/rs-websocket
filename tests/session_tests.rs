@@ -544,7 +544,7 @@ async fn test_close_wakes_a_sender_waiting_on_both_outbound_limits() {
     session.try_send(WsMessage::Text("12345".into())).unwrap();
     session.try_send(WsMessage::Text("".into())).unwrap();
     let blocked_sender = sender.clone();
-    let mut waiting = Box::pin(blocked_sender.send(WsMessage::Text("x".into())));
+    let mut waiting = std::pin::pin!(blocked_sender.send(WsMessage::Text("x".into())));
     assert!(
         waiting.as_mut().now_or_never().is_none(),
         "queue is full before the driver runs"
@@ -611,7 +611,7 @@ async fn test_dropping_session_closes_peer_while_sender_is_retained() {
     session
         .try_send(WsMessage::Text("".into()))
         .expect("fill remaining budget");
-    let mut waiting = Box::pin(sender.send(WsMessage::Text("x".into())));
+    let mut waiting = std::pin::pin!(sender.send(WsMessage::Text("x".into())));
     assert!(waiting.as_mut().now_or_never().is_none(), "sender waits on full queue");
     time::timeout(DEADLINE, connected_rx)
         .await
@@ -721,7 +721,7 @@ async fn test_send_waiting_on_capacity_succeeds_after_writer_releases_a_permit()
         .try_send(WsMessage::Text("first".into()))
         .expect("fill outbound budget");
     let sender = session.sender();
-    let mut waiting = Box::pin(sender.send(WsMessage::Text("next".into())));
+    let mut waiting = std::pin::pin!(sender.send(WsMessage::Text("next".into())));
     assert!(
         waiting.as_mut().now_or_never().is_none(),
         "second send waits for capacity"

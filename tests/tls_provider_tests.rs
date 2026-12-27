@@ -19,6 +19,7 @@ use rcgen::generate_simple_self_signed;
 use rustls::RootCertStore;
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
+#[allow(deprecated)]
 use rustls::crypto::ring::default_provider as ring_provider;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::PrivateKeyDer;
@@ -75,6 +76,7 @@ fn test_provider_scenarios_in_independent_processes() {
 
 #[tokio::test]
 #[ignore = "run only in an isolated provider scenario subprocess"]
+#[allow(deprecated)]
 async fn test_provider_child() {
     match std::env::var(CASE_ENV).as_deref() {
         Ok("ws_without_provider") => {

@@ -742,7 +742,7 @@ async fn test_manual_waiter_registration_cost_probe() {
     // the normal wake-and-retry path as well as Pending registration.
     let queue = BoundedQueue::new(2, 1);
     queue.try_push(text("x")).unwrap();
-    let mut pending = Box::pin(queue.push(text("y")));
+    let mut pending = std::pin::pin!(queue.push(text("y")));
     assert!(pending.as_mut().poll(&mut context).is_pending());
     assert_eq!(queue.usage(), (1, 1));
     drop(queue.try_pop().unwrap());
