@@ -1,6 +1,6 @@
 # Architecture
 
-This page describes the current `qubit-websocket` 0.3 architecture. The [Chinese version](architecture.zh_CN.md) is also available. Earlier design notes are retained for historical reference; current behavior is defined by this architecture document, source code, and API documentation.
+This page describes the current `qubit-websocket` 0.4 architecture. The [Chinese version](architecture.zh_CN.md) is also available. Earlier design notes are retained for historical reference; current behavior is defined by this architecture document, source code, and API documentation.
 
 The development dependency `qubit-web` resolves from the registry with the `^0.3` requirement. This workspace patches crates.io `tungstenite` to the local `vendor/tungstenite` source. Those workspace settings do not propagate to applications that depend on the published `qubit-websocket` crate; affected consumers configure the fixed Qubit Git fork patch in their own root manifest. Current consumer validation exercises the patched source and package paths, and a baseline mode reproduces the historical registry limitation; these probes do not establish arbitrary server compatibility.
 

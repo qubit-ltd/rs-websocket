@@ -1,6 +1,6 @@
 # 用户指南
 
-本文面向 Rust 服务开发者，介绍如何使用 `qubit-websocket` 0.3 消费已有 WebSocket 服务推送的事件。贯穿场景是后台 worker 订阅任务进度，在业务处理中消费事件，并随服务停机结束连接。库负责传输、协议 I/O、有界队列和会话终态；认证策略、事件解码、持久化、业务确认以及断线恢复由应用负责。
+本文面向 Rust 服务开发者，介绍如何使用 `qubit-websocket` 0.4 消费已有 WebSocket 服务推送的事件。贯穿场景是后台 worker 订阅任务进度，在业务处理中消费事件，并随服务停机结束连接。库负责传输、协议 I/O、有界队列和会话终态；认证策略、事件解码、持久化、业务确认以及断线恢复由应用负责。
 
 可以先按[中文 README 的快速开始](../README.zh_CN.md#快速开始)跑通最短路径，再阅读本指南中的集成选择。服务端需要预先运行；仓库里的 [`ws_client`](../examples/ws_client.rs) 和 [`wss_client`](../examples/wss_client.rs) 是客户端示例，不会启动服务端。
 
@@ -10,7 +10,7 @@
 
 ```toml
 [dependencies]
-qubit-websocket = "0.3"
+qubit-websocket = "0.4"
 
 [patch.crates-io]
 tungstenite = { git = "https://github.com/qubit-ltd/tungstenite-rs", rev = "b24a4442be0247a71fe9ee4e520eb483ac1b2873" }
@@ -47,7 +47,7 @@ python3 scripts/check-consumer-registry.py --websocket /absolute/path/to/unpacke
 
 ```toml
 [dependencies]
-qubit-websocket = "0.3"
+qubit-websocket = "0.4"
 tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "sync", "time"] }
 http = "1.5"
 rustls = "0.23"
@@ -172,7 +172,7 @@ async fn receive_events(
 
 ```toml
 [dependencies]
-qubit-websocket = { version = "0.3", features = ["config"] }
+qubit-websocket = { version = "0.4", features = ["config"] }
 qubit-config = "0.16"
 ```
 

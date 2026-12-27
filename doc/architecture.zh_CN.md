@@ -1,6 +1,6 @@
 # 架构说明
 
-本文说明 `qubit-websocket` 0.3 的现行结构。也可阅读 [English version](architecture.md)。早期设计记录保留供历史参考；当前行为以本文、源码和 API 文档为准。
+本文说明 `qubit-websocket` 0.4 的现行结构。也可阅读 [English version](architecture.md)。早期设计记录保留供历史参考；当前行为以本文、源码和 API 文档为准。
 
 开发依赖 `qubit-web` 按 `^0.3` 要求从 registry 解析。本 workspace 将 crates.io 的 `tungstenite` patch 到本地 `vendor/tungstenite`；依赖已发布 `qubit-websocket` crate 的应用不会继承这些 workspace 设置。受影响的消费者须在自己的根清单配置固定 Qubit Git fork patch。当前消费者验证覆盖 patched 源码与打包路径，baseline 模式会重现历史 registry 限制；这些探针不能推断任意服务端的兼容性。
 
