@@ -16,6 +16,8 @@ pub(super) enum CloseAction {
     PeerWatchEnded,
     /// Perform the local Close handshake.
     Local,
+    /// Flush the protocol-error Close queued by the WebSocket backend.
+    ProtocolError,
     /// Attempt the best-effort `1013` slow-consumer Close.
     SlowConsumer,
 }

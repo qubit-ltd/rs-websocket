@@ -19,6 +19,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use super::super::capacity_limits::CapacityLimits;
 use super::super::close_action::CloseAction;
+use super::super::close_request::CloseRequest;
 use super::super::session_failure::SessionFailure;
 use crate::error::WsErrorKind;
 
@@ -51,6 +52,7 @@ use crate::error::WsErrorKind;
 pub(super) async fn finish_writer<S>(
     sink: &mut S,
     action: CloseAction,
+    close: &mut watch::Receiver<Option<CloseRequest>>,
     peer_closed: &mut watch::Receiver<Option<Option<u16>>>,
     timeout: Duration,
     capacity: CapacityLimits,
@@ -60,7 +62,8 @@ where
 {
     match action {
         CloseAction::PeerClosed | CloseAction::PeerWatchEnded => timeout_flush(sink, timeout, capacity).await,
-        CloseAction::Local => close_sink_and_wait(sink, peer_closed, timeout, capacity).await,
+        CloseAction::Local => close_sink_and_wait(sink, close, peer_closed, timeout, capacity).await,
+        CloseAction::ProtocolError => timeout_flush(sink, timeout, capacity).await,
         CloseAction::SlowConsumer => send_slow_consumer_close(sink, timeout, capacity).await,
     }
 }
@@ -143,6 +146,7 @@ where
 /// - `capacity`: Frame and message limits used to classify write errors.
 pub(super) async fn close_sink_and_wait<S>(
     sink: &mut S,
+    close: &mut watch::Receiver<Option<CloseRequest>>,
     peer_closed: &mut watch::Receiver<Option<Option<u16>>>,
     timeout: Duration,
     capacity: CapacityLimits,
@@ -164,9 +168,21 @@ where
         if peer_closed.borrow().is_some() {
             return None;
         }
-        match tokio::time::timeout_at(deadline, peer_closed.changed()).await {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) | Err(_) => return Some(WsErrorKind::Timeout.into()),
+        tokio::select! {
+            changed = peer_closed.changed() => {
+                if changed.is_err() {
+                    return Some(WsErrorKind::Timeout.into());
+                }
+            }
+            changed = close.changed() => {
+                if changed.is_err() {
+                    return Some(WsErrorKind::Timeout.into());
+                }
+                if matches!(*close.borrow(), Some(CloseRequest::ProtocolError)) {
+                    return timeout_flush_until(sink, deadline, capacity).await;
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => return Some(WsErrorKind::Timeout.into()),
         }
     }
 }

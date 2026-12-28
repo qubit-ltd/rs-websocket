@@ -1370,22 +1370,26 @@ async fn test_close_action_dispatch_preserves_existing_io_paths() {
     for (action, expected) in [
         (CloseAction::PeerClosed, vec!["flush"]),
         (CloseAction::PeerWatchEnded, vec!["flush"]),
+        (CloseAction::ProtocolError, vec!["flush"]),
     ] {
         let events = Arc::new(Mutex::new(Vec::new()));
         let mut sink = ActionSink { events: events.clone() };
+        let (_close_tx, mut close) = watch::channel(None);
         let (_peer_tx, mut peer_closed) = watch::channel(None);
-        let result = finish_writer(&mut sink, action, &mut peer_closed, Duration::from_secs(1), capacity).await;
+        let result = finish_writer(&mut sink, action, &mut close, &mut peer_closed, Duration::from_secs(1), capacity).await;
         assert_eq!(result, None);
         assert_eq!(*events.lock().expect("action event mutex poisoned"), expected);
     }
 
     let events = Arc::new(Mutex::new(Vec::new()));
     let mut sink = ActionSink { events: events.clone() };
+    let (_close_tx, mut close) = watch::channel(None);
     let (peer_tx, mut peer_closed) = watch::channel(None);
     peer_tx.send(Some(None)).expect("peer close was observed");
     let result = finish_writer(
         &mut sink,
         CloseAction::Local,
+        &mut close,
         &mut peer_closed,
         Duration::from_secs(1),
         capacity,
@@ -1399,10 +1403,12 @@ async fn test_close_action_dispatch_preserves_existing_io_paths() {
 
     let events = Arc::new(Mutex::new(Vec::new()));
     let mut sink = ActionSink { events: events.clone() };
+    let (_close_tx, mut close) = watch::channel(None);
     let (_peer_tx, mut peer_closed) = watch::channel(None);
     let result = finish_writer(
         &mut sink,
         CloseAction::SlowConsumer,
+        &mut close,
         &mut peer_closed,
         Duration::from_secs(1),
         capacity,

@@ -14,6 +14,8 @@
 pub(crate) enum CloseRequest {
     /// The receiving session or driver requested a normal close handshake.
     Local,
+    /// A malformed peer Close was rejected; flush the protocol-error reply.
+    ProtocolError,
     /// The reader stopped due to application queue saturation.
     SlowConsumer,
 }

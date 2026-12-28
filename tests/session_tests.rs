@@ -153,6 +153,42 @@ where
     }
 }
 
+async fn peer_raw_close_reply(socket: &mut tokio::net::TcpStream) -> Option<u16> {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "client Close reply deadline");
+        let mut header = [0; 2];
+        time::timeout(remaining, socket.read_exact(&mut header))
+            .await
+            .expect("client frame header deadline")
+            .expect("read client frame header");
+        let payload_len = usize::from(header[1] & 0x7f);
+        let masked = header[1] & 0x80 != 0;
+        let mut rest = vec![0; payload_len + if masked { 4 } else { 0 }];
+        time::timeout(deadline.saturating_duration_since(Instant::now()), socket.read_exact(&mut rest))
+            .await
+            .expect("client frame payload deadline")
+            .expect("read client frame payload");
+        if header[0] & 0x0f == 0x8 {
+            let payload_offset = if masked { 4 } else { 0 };
+            if masked {
+                let mask = [rest[0], rest[1], rest[2], rest[3]];
+                for (index, byte) in rest[payload_offset..].iter_mut().enumerate() {
+                    *byte ^= mask[index % mask.len()];
+                }
+            }
+            let payload = &rest[payload_offset..];
+            return (payload.len() >= 2).then(|| u16::from_be_bytes([payload[0], payload[1]]));
+        }
+    }
+}
+
+fn invalid_1006_close_frame() -> &'static [u8] {
+    // 1006 is reserved for local reporting and must never appear on the wire.
+    &[0x88, 0x02, 0x03, 0xee]
+}
+
 #[tokio::test]
 async fn test_peer_message_fails_promptly_on_eof() {
     if std::env::var_os("WS_PEER_EOF_PROBE").is_some() {
@@ -1200,6 +1236,123 @@ async fn test_peer_close_1009_is_preserved_in_public_termination() {
 
     assert!(receive_until!(&mut session).is_none());
     assert_eq!(session.termination(), Some(WsTermination::Closed { code: Some(1009) }));
+    peer_join(peer).await;
+}
+
+#[tokio::test]
+async fn test_peer_close_1002_is_preserved_in_public_termination() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+    let address = listener.local_addr().expect("listener address");
+    let peer = spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept client");
+        let mut websocket = accept_async(socket).await.expect("handshake");
+        websocket
+            .send(Message::Close(Some(CloseFrame {
+                code: CloseCode::Protocol,
+                reason: "protocol error".into(),
+            })))
+            .await
+            .expect("peer sends legal 1002 Close");
+        peer_close(&mut websocket).await.expect("peer receives Close reply");
+    });
+    let client = WsClient::builder().build().expect("valid client");
+    let mut session = time::timeout(DEADLINE, client.connect(&format!("ws://{address}/")))
+        .await.expect("connect deadline").expect("connect");
+
+    assert!(receive_until!(&mut session).is_none());
+    assert_eq!(session.termination(), Some(WsTermination::Closed { code: Some(1002) }));
+    peer_join(peer).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_invalid_peer_close_1006_is_protocol_error_in_every_read_state() {
+    // Peer-first: keep the socket open after the client sends its protocol
+    // response so the reader error cannot be confused with a later EOF.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+    let address = listener.local_addr().expect("listener address");
+    let (release_tx, release_rx) = oneshot::channel();
+    let peer = spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept client");
+        let websocket = accept_async(socket).await.expect("handshake");
+        let mut socket = websocket.into_inner();
+        socket.write_all(invalid_1006_close_frame()).await.expect("send invalid 1006 Close");
+        assert_eq!(peer_raw_close_reply(&mut socket).await, Some(1002));
+        release_rx.await.expect("test observes terminal state before peer exits");
+    });
+    let client = WsClient::builder().build().expect("valid client");
+    let mut session = time::timeout(DEADLINE, client.connect(&format!("ws://{address}/")))
+        .await.expect("connect deadline").expect("connect");
+    let first = time::timeout(DEADLINE, session.receive()).await.expect("invalid Close deadline");
+    assert!(matches!(first, Some(Err(ref error)) if error.kind() == WsErrorKind::Protocol));
+    assert_eq!(session.termination(), Some(WsTermination::Error { kind: WsErrorKind::Protocol }));
+    assert!(time::timeout(DEADLINE, session.receive()).await.expect("terminal receive deadline").is_none());
+    assert!(matches!(time::timeout(DEADLINE, session.close()).await.expect("repeated close deadline"), Err(ref error) if error.kind() == WsErrorKind::Protocol));
+    release_tx.send(()).expect("peer still waits for terminal observation");
+    peer_join(peer).await;
+
+    // Local-first: observing the local Close on the wire gates the illegal
+    // peer frame, proving it arrived during the close handshake.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+    let address = listener.local_addr().expect("listener address");
+    let (release_tx, release_rx) = oneshot::channel();
+    let peer = spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept client");
+        let websocket = accept_async(socket).await.expect("handshake");
+        let mut socket = websocket.into_inner();
+        assert_eq!(peer_raw_close_reply(&mut socket).await, None);
+        socket.write_all(invalid_1006_close_frame()).await.expect("send invalid 1006 after local Close");
+        release_rx.await.expect("test observes terminal state before peer exits");
+    });
+    let client = WsClient::builder().build().expect("valid client");
+    let mut session = time::timeout(DEADLINE, client.connect(&format!("ws://{address}/")))
+        .await.expect("connect deadline").expect("connect");
+    let close_result = time::timeout(DEADLINE, session.close()).await.expect("local close deadline");
+    assert!(matches!(close_result, Err(ref error) if error.kind() == WsErrorKind::Protocol));
+    assert_eq!(session.termination(), Some(WsTermination::Error { kind: WsErrorKind::Protocol }));
+    assert!(matches!(time::timeout(DEADLINE, session.receive()).await.expect("local-first terminal receive deadline"), Some(Err(ref error)) if error.kind() == WsErrorKind::Protocol));
+    assert!(time::timeout(DEADLINE, session.receive()).await.expect("local-first repeated receive deadline").is_none());
+    assert!(matches!(time::timeout(DEADLINE, session.close()).await.expect("repeated close deadline"), Err(ref error) if error.kind() == WsErrorKind::Protocol));
+    release_tx.send(()).expect("peer still waits for terminal observation");
+    peer_join(peer).await;
+
+    // A Close must still be polled while a second data message waits for the
+    // only inbound queue slot.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+    let address = listener.local_addr().expect("listener address");
+    let (release_tx, release_rx) = oneshot::channel();
+    let peer = spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept client");
+        let mut websocket = accept_async(socket).await.expect("handshake");
+        websocket.send(Message::Text("queued".into())).await.expect("fill inbound queue");
+        websocket.send(Message::Text("waiting".into())).await.expect("block on inbound capacity");
+        websocket.send(Message::Ping(b"probe".to_vec().into())).await.expect("send control frame");
+        assert_eq!(peer_pong(&mut websocket).await.expect("Pong during blocked enqueue").as_ref(), b"probe");
+        let mut socket = websocket.into_inner();
+        socket.write_all(invalid_1006_close_frame()).await.expect("send invalid 1006 while enqueue waits");
+        assert_eq!(peer_raw_close_reply(&mut socket).await, Some(1002));
+        release_rx.await.expect("test observes terminal state before peer exits");
+    });
+    let client = WsClient::builder()
+        .limits(WsSessionLimits {
+            inbound_messages: 1,
+            inbound_bytes: 128,
+            max_inbound_frame_bytes: 128,
+            max_inbound_message_bytes: 128,
+            no_progress_timeout: Duration::from_secs(30),
+            close_timeout: DEADLINE,
+            ..WsSessionLimits::default()
+        })
+        .build().expect("valid client");
+    let mut session = time::timeout(DEADLINE, client.connect(&format!("ws://{address}/")))
+        .await.expect("connect deadline").expect("connect");
+    assert!(matches!(time::timeout(DEADLINE, session.receive()).await.expect("queued receive deadline"), Some(Ok(WsMessage::Text(text))) if text == "queued"));
+    assert!(matches!(time::timeout(DEADLINE, session.receive()).await.expect("waiting receive deadline"), Some(Ok(WsMessage::Text(text))) if text == "waiting"));
+    let first = time::timeout(DEADLINE, session.receive()).await.expect("blocked enqueue Close deadline");
+    assert!(matches!(first, Some(Err(ref error)) if error.kind() == WsErrorKind::Protocol));
+    assert_eq!(session.termination(), Some(WsTermination::Error { kind: WsErrorKind::Protocol }));
+    assert!(time::timeout(DEADLINE, session.receive()).await.expect("terminal receive deadline").is_none());
+    assert!(matches!(time::timeout(DEADLINE, session.close()).await.expect("repeated close deadline"), Err(ref error) if error.kind() == WsErrorKind::Protocol));
+    release_tx.send(()).expect("peer still waits for terminal observation");
     peer_join(peer).await;
 }
 
