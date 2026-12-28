@@ -6,8 +6,11 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 
+use std::future::Future;
+use std::pin::Pin;
 use std::process::Command;
 use std::process::Stdio;
+use std::task::Context;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -19,6 +22,7 @@ use qubit_websocket::WsClient;
 use qubit_websocket::WsErrorKind;
 use qubit_websocket::WsMessage;
 use qubit_websocket::WsSendError;
+use qubit_websocket::WsSendFailure;
 use qubit_websocket::WsSessionLimits;
 use qubit_websocket::WsTermination;
 use tokio::io::AsyncRead;
@@ -44,6 +48,151 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::OpCode;
 mod session;
 
 const DEADLINE: Duration = Duration::from_secs(2);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_driver_runtime_shutdown() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+    let address = listener.local_addr().expect("listener address");
+    let (release_tx, release_rx) = oneshot::channel();
+    let (observed_tx, observed_rx) = oneshot::channel();
+    let peer = spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept client");
+        let mut websocket = accept_async(socket).await.expect("handshake");
+        assert!(matches!(
+            time::timeout(DEADLINE, websocket.next())
+                .await
+                .expect("first outbound message deadline"),
+            Some(Ok(Message::Text(text))) if text == "occupy"
+        ));
+        websocket
+            .send(Message::Text("accepted before shutdown".into()))
+            .await
+            .expect("send inbound text");
+        websocket
+            .send(Message::Ping(vec![1, 2, 3].into()))
+            .await
+            .expect("send reader progress ping");
+        assert!(matches!(
+            time::timeout(DEADLINE, websocket.next())
+                .await
+                .expect("Pong deadline"),
+            Some(Ok(Message::Pong(payload))) if payload.as_ref() == [1, 2, 3]
+        ));
+        observed_tx.send(()).ok();
+        let _ = time::timeout(DEADLINE, release_rx).await;
+    });
+    let (session_tx, session_rx) = std::sync::mpsc::channel();
+    let runtime_a = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build runtime A");
+        runtime.block_on(async move {
+            let client = WsClient::builder()
+                .limits(WsSessionLimits {
+                    outbound_messages: 1,
+                    outbound_bytes: 32,
+                    ..WsSessionLimits::default()
+                })
+                .build()
+                .expect("valid client");
+            let session = time::timeout(DEADLINE, client.connect(&format!("ws://{address}/")))
+                .await
+                .expect("connect deadline")
+                .expect("connect");
+            let sender = session.sender();
+            sender
+                .try_send(WsMessage::Text("occupy".into()))
+                .expect("fill outbound queue");
+            let blocked_sender = sender.clone();
+            let waiting: Pin<Box<dyn Future<Output = Result<(), WsSendError>> + Send>> =
+                Box::pin(async move { blocked_sender.send(WsMessage::Text("waiting".into())).await });
+            let mut waiting = waiting;
+            let blocked_recoverable_sender = sender.clone();
+            let recoverable_waiting: Pin<
+                Box<dyn Future<Output = Result<(), WsSendFailure>> + Send>,
+            > = Box::pin(async move {
+                blocked_recoverable_sender
+                    .send_recoverable(WsMessage::Text("recoverable waiting".into()))
+                    .await
+            });
+            let mut recoverable_waiting = recoverable_waiting;
+            let waker = futures_util::task::noop_waker();
+            let mut context = Context::from_waker(&waker);
+            assert!(
+                matches!(waiting.as_mut().poll(&mut context), std::task::Poll::Pending),
+                "the blocked send must be pending before runtime A stops"
+            );
+            assert!(
+                matches!(
+                    recoverable_waiting.as_mut().poll(&mut context),
+                    std::task::Poll::Pending
+                ),
+                "the recoverable blocked send must also be pending before shutdown"
+            );
+
+            tokio::task::yield_now().await;
+            time::timeout(DEADLINE, observed_rx)
+                .await
+                .expect("runtime A driver wrote its queued message")
+                .expect("peer observed queued message");
+            sender
+                .try_send(WsMessage::Text("hold capacity".into()))
+                .expect("refill outbound queue after the writer releases capacity");
+            session_tx
+                .send((session, sender, waiting, recoverable_waiting))
+                .expect("return session to runtime B");
+        });
+        drop(runtime);
+    });
+
+    let (mut session, sender, mut waiting, mut recoverable_waiting) = session_rx
+        .recv_timeout(DEADLINE)
+        .expect("runtime A returns the session");
+    runtime_a.join().expect("runtime A stops completely");
+
+    let waker = futures_util::task::noop_waker();
+    let mut context = Context::from_waker(&waker);
+    assert_eq!(
+        waiting.as_mut().poll(&mut context),
+        std::task::Poll::Ready(Err(WsSendError::Closed))
+    );
+    let recoverable_failure = match recoverable_waiting.as_mut().poll(&mut context) {
+        std::task::Poll::Ready(Err(failure)) => failure,
+        other => panic!("recoverable send must fail after shutdown: {other:?}"),
+    };
+    assert_eq!(recoverable_failure.kind(), WsSendError::Closed);
+    assert_eq!(recoverable_failure.message(), &WsMessage::Text("recoverable waiting".into()));
+    assert_eq!(sender.try_send(WsMessage::Text("after stop".into())), Err(WsSendError::Closed));
+    let retained = WsMessage::Text("retain on close".into());
+    let failure = sender.try_send_recoverable(retained.clone()).expect_err("queue is closed");
+    assert_eq!(failure.kind(), WsSendError::Closed);
+    assert_eq!(failure.message(), &retained);
+    assert!(matches!(session.termination(), Some(WsTermination::Error { kind: WsErrorKind::Internal })));
+    assert!(matches!(
+        time::timeout(DEADLINE, session.receive()).await.expect("accepted data is bounded"),
+        Some(Ok(WsMessage::Text(text))) if text == "accepted before shutdown"
+    ));
+    assert!(matches!(
+        time::timeout(DEADLINE, session.receive()).await.expect("terminal receive is bounded"),
+        Some(Err(error)) if error.kind() == WsErrorKind::Internal
+    ));
+    assert!(time::timeout(DEADLINE, session.receive())
+        .await
+        .expect("terminal end is bounded")
+        .is_none());
+    assert_eq!(
+        time::timeout(DEADLINE, session.close()).await.expect("close is bounded").unwrap_err().kind(),
+        WsErrorKind::Internal
+    );
+    assert_eq!(
+        time::timeout(DEADLINE, session.close()).await.expect("repeated close is bounded").unwrap_err().kind(),
+        WsErrorKind::Internal
+    );
+
+    release_tx.send(()).ok();
+    peer_join(peer).await;
+}
 
 struct PeerTask<T> {
     handle: JoinHandle<T>,

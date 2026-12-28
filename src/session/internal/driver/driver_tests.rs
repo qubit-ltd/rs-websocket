@@ -29,6 +29,7 @@ use super::BoundedQueue;
 use super::CapacityLimits;
 use super::CloseAction;
 use super::CloseRequest;
+use super::DriverCompletion;
 use super::DriverContext;
 use super::ReadResult;
 use super::SendResult;
@@ -44,6 +45,118 @@ use super::run_parts;
 use super::send_envelope;
 use super::timeout_flush;
 use super::write_loop;
+
+#[tokio::test]
+async fn test_driver_completion_drop_before_first_poll_publishes_internal() {
+    let outbound = BoundedQueue::new(1, 16);
+    let terminal = Arc::new(Mutex::new(None));
+    let terminal_changed = Arc::new(Notify::new());
+    let (close_tx, close) = watch::channel(None);
+    let context = DriverContext {
+        inbound: BoundedQueue::new(1, 16),
+        outbound: outbound.clone(),
+        close,
+        close_tx,
+        terminal: terminal.clone(),
+        terminal_changed,
+        limits: WsSessionLimits::default(),
+    };
+    let sink = ControlledSink {
+        state: Arc::new(Mutex::new(SinkState::default())),
+        poll_ready_seen: Arc::new(Notify::new()),
+        close_seen: Arc::new(Notify::new()),
+        flush_seen: Arc::new(Notify::new()),
+    };
+
+    let driver = run_parts(sink, futures_util::stream::pending(), context);
+    drop(driver);
+
+    assert_eq!(outbound.try_push(WsMessage::Text("closed".into())), Err(WsSendError::Closed));
+    assert_eq!(
+        terminal.lock().expect("terminal mutex poisoned").map(|state| state.termination),
+        Some(WsTermination::Error {
+            kind: WsErrorKind::Internal
+        })
+    );
+}
+
+#[tokio::test]
+async fn test_driver_completion_is_idempotent_and_preserves_timeout() {
+    let outbound = BoundedQueue::new(1, 16);
+    let timeout = TerminalState::error(WsErrorKind::Timeout);
+    let terminal = Arc::new(Mutex::new(Some(timeout)));
+    let terminal_changed = Arc::new(Notify::new());
+    let mut changed = Box::pin(terminal_changed.notified());
+    changed.as_mut().enable();
+    let wake_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let waker = std::task::Waker::from(Arc::new(CountWake(wake_count.clone())));
+    let mut task_context = Context::from_waker(&waker);
+    assert!(matches!(changed.as_mut().poll(&mut task_context), Poll::Pending));
+
+    DriverCompletion::new(&DriverContext {
+        inbound: BoundedQueue::new(1, 16),
+        outbound: outbound.clone(),
+        close: watch::channel(None).1,
+        close_tx: watch::channel(None).0,
+        terminal: terminal.clone(),
+        terminal_changed: terminal_changed.clone(),
+        limits: WsSessionLimits::default(),
+    })
+    .complete(TerminalState::error(WsErrorKind::Internal));
+
+    assert!(matches!(changed.as_mut().poll(&mut task_context), Poll::Pending));
+    assert_eq!(wake_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(
+        *terminal.lock().expect("terminal mutex poisoned"),
+        Some(timeout),
+        "a published timeout must keep precedence over driver completion"
+    );
+    assert_eq!(outbound.try_push(WsMessage::Text("closed".into())), Err(WsSendError::Closed));
+}
+
+#[tokio::test]
+async fn test_driver_completion_notifies_once_on_normal_publication() {
+    let terminal = Arc::new(Mutex::new(None));
+    let terminal_changed = Arc::new(Notify::new());
+    let mut changed = Box::pin(terminal_changed.notified());
+    changed.as_mut().enable();
+    let wake_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let waker = std::task::Waker::from(Arc::new(CountWake(wake_count.clone())));
+    let mut task_context = Context::from_waker(&waker);
+    assert!(matches!(changed.as_mut().poll(&mut task_context), Poll::Pending));
+    let context = DriverContext {
+        inbound: BoundedQueue::new(1, 16),
+        outbound: BoundedQueue::new(1, 16),
+        close: watch::channel(None).1,
+        close_tx: watch::channel(None).0,
+        terminal: terminal.clone(),
+        terminal_changed: terminal_changed.clone(),
+        limits: WsSessionLimits::default(),
+    };
+
+    DriverCompletion::new(&context).complete(TerminalState::new(WsTermination::Closed {
+        code: None,
+    }));
+
+    assert!(matches!(changed.as_mut().poll(&mut task_context), Poll::Ready(())));
+    assert_eq!(wake_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        terminal.lock().expect("terminal mutex poisoned").map(|state| state.termination),
+        Some(WsTermination::Closed { code: None })
+    );
+}
+
+struct CountWake(Arc<std::sync::atomic::AtomicUsize>);
+
+impl std::task::Wake for CountWake {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 #[tokio::test]
 async fn test_control_flood_yields_to_writer_within_one_driver_poll() {
     let outbound = BoundedQueue::new(2, 32);

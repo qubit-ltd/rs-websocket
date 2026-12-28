@@ -68,6 +68,57 @@ use super::send_result::SendResult;
 /// Represents the concrete WebSocket stream handled by the session driver.
 type WsSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// Closes the outbound queue and publishes one terminal state when the driver
+/// completes or its future is dropped.
+struct DriverCompletion {
+    outbound: super::BoundedQueue,
+    terminal: Arc<std::sync::Mutex<Option<TerminalState>>>,
+    terminal_changed: Arc<Notify>,
+    active: bool,
+}
+
+impl DriverCompletion {
+    /// Creates the completion guard before the driver future is first polled.
+    fn new(context: &DriverContext) -> Self {
+        Self {
+            outbound: context.outbound.clone(),
+            terminal: context.terminal.clone(),
+            terminal_changed: context.terminal_changed.clone(),
+            active: true,
+        }
+    }
+
+    /// Closes outbound admission and publishes only if no terminal state won.
+    fn complete(mut self, termination: TerminalState) {
+        self.publish(termination);
+        self.active = false;
+    }
+
+    /// Closes outbound admission and publishes one terminal snapshot.
+    fn publish(&self, termination: TerminalState) {
+        self.outbound.close();
+        let mut state = self.terminal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let published = if state.is_none() {
+            *state = Some(termination);
+            true
+        } else {
+            false
+        };
+        drop(state);
+        if published {
+            self.terminal_changed.notify_waiters();
+        }
+    }
+}
+
+impl Drop for DriverCompletion {
+    fn drop(&mut self) {
+        if self.active {
+            self.publish(TerminalState::error(WsErrorKind::Internal));
+        }
+    }
+}
+
 /// Runs the socket lifecycle while transferring each queue and signal to its
 /// reader or writer loop. The driver publishes a terminal state only after
 /// their outcomes have been combined; a reader exit waits a bounded time for
@@ -77,9 +128,9 @@ type WsSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 ///
 /// - `socket`: Connected WebSocket stream whose lifecycle the driver manages.
 /// - `context`: Queues, lifecycle signals, and configured session limits.
-pub(in crate::session) async fn run(socket: WsSocket, context: DriverContext) {
+pub(in crate::session) fn run(socket: WsSocket, context: DriverContext) -> impl Future<Output = ()> {
     let (sink, stream) = socket.split();
-    run_parts(sink, stream, context).await;
+    run_parts(sink, stream, context)
 }
 
 /// Runs the split reader/writer lifecycle for a socket sink and stream.
@@ -99,97 +150,93 @@ pub(in crate::session) async fn run(socket: WsSocket, context: DriverContext) {
 /// - `sink`: Split WebSocket sink transferred to the writer loop.
 /// - `stream`: Split WebSocket stream transferred to the reader loop.
 /// - `context`: Queues, lifecycle signals, and limits shared with the loops.
-async fn run_parts<S, St>(sink: S, stream: St, context: DriverContext)
+fn run_parts<S, St>(sink: S, stream: St, context: DriverContext) -> impl Future<Output = ()>
 where
     S: Sink<Message, Error = TungsteniteError> + Unpin,
     St: Stream<Item = Result<Message, TungsteniteError>> + Unpin,
 {
-    let DriverContext {
-        inbound,
-        outbound,
-        close,
-        close_tx,
-        terminal,
-        terminal_changed,
-        limits,
-    } = context;
-    let WsSessionLimits {
-        no_progress_timeout,
-        close_timeout,
-        max_inbound_frame_bytes,
-        max_inbound_message_bytes,
-        ..
-    } = limits;
-    let ping = Arc::new(Notify::new());
-    // `None` means no peer Close was observed; `Some(None)` means the peer
-    // sent Close without a status code; `Some(Some(code))` retains its code.
-    let (peer_closed, peer_closed_rx) = watch::channel(None);
-    let _peer_closed_keepalive = peer_closed.clone();
-    let peer_closed_snapshot = peer_closed_rx.clone();
-    let writer = write_loop(
-        sink,
-        outbound.clone(),
-        close.clone(),
-        peer_closed_rx,
-        ping.clone(),
-        no_progress_timeout,
-        close_timeout,
-        CapacityLimits {
+    let completion = DriverCompletion::new(&context);
+    async move {
+        let DriverContext {
+            inbound,
+            outbound,
+            close,
+            close_tx,
+            limits,
+            ..
+        } = context;
+        let WsSessionLimits {
+            no_progress_timeout,
+            close_timeout,
             max_inbound_frame_bytes,
             max_inbound_message_bytes,
-        },
-    );
-    let reader = read_loop(
-        stream,
-        inbound,
-        close.clone(),
-        close_tx,
-        peer_closed,
-        ping,
-        no_progress_timeout,
-        close_timeout,
-        CapacityLimits {
-            max_inbound_frame_bytes,
-            max_inbound_message_bytes,
-        },
-    );
-    let termination = {
-        let mut writer = Box::pin(
-            AssertUnwindSafe(writer)
-                .catch_unwind()
-                .map(|result| result.map_err(|_| ())),
+            ..
+        } = limits;
+        let ping = Arc::new(Notify::new());
+        // `None` means no peer Close was observed; `Some(None)` means the peer
+        // sent Close without a status code; `Some(Some(code))` retains its code.
+        let (peer_closed, peer_closed_rx) = watch::channel(None);
+        let _peer_closed_keepalive = peer_closed.clone();
+        let peer_closed_snapshot = peer_closed_rx.clone();
+        let writer = write_loop(
+            sink,
+            outbound.clone(),
+            close.clone(),
+            peer_closed_rx,
+            ping.clone(),
+            no_progress_timeout,
+            close_timeout,
+            CapacityLimits {
+                max_inbound_frame_bytes,
+                max_inbound_message_bytes,
+            },
         );
-        let mut reader = Box::pin(
-            AssertUnwindSafe(reader)
-                .catch_unwind()
-                .map(|result| result.map_err(|_| ())),
+        let reader = read_loop(
+            stream,
+            inbound,
+            close.clone(),
+            close_tx,
+            peer_closed,
+            ping,
+            no_progress_timeout,
+            close_timeout,
+            CapacityLimits {
+                max_inbound_frame_bytes,
+                max_inbound_message_bytes,
+            },
         );
-        tokio::select! {
-            biased;
-            result = &mut reader => {
-                let read_result = result.unwrap_or(ReadResult::Error(SessionFailure::new(WsErrorKind::Internal)));
-                outbound.close();
-                complete_after_reader(
-                    read_result,
-                    peer_closed_snapshot.clone(),
-                    writer.as_mut(),
-                    close_timeout,
-                ).await
+        let termination = {
+            let mut writer = Box::pin(
+                AssertUnwindSafe(writer)
+                    .catch_unwind()
+                    .map(|result| result.map_err(|_| ())),
+            );
+            let mut reader = Box::pin(
+                AssertUnwindSafe(reader)
+                    .catch_unwind()
+                    .map(|result| result.map_err(|_| ())),
+            );
+            tokio::select! {
+                biased;
+                result = &mut reader => {
+                    let read_result = result.unwrap_or(ReadResult::Error(SessionFailure::new(WsErrorKind::Internal)));
+                    outbound.close();
+                    complete_after_reader(
+                        read_result,
+                        peer_closed_snapshot.clone(),
+                        writer.as_mut(),
+                        close_timeout,
+                    ).await
+                }
+                result = &mut writer => {
+                    drop(reader);
+                    let write_result = result.unwrap_or(Some(SessionFailure::new(WsErrorKind::Internal)));
+                    finish_after_writer(write_result, &peer_closed_snapshot)
+                }
             }
-            result = &mut writer => {
-                drop(reader);
-                let write_result = result.unwrap_or(Some(SessionFailure::new(WsErrorKind::Internal)));
-                finish_after_writer(write_result, &peer_closed_snapshot)
-            }
-        }
-    };
-    outbound.close();
-    let mut state = terminal.lock().expect("terminal mutex poisoned");
-    if state.is_none() {
-        *state = Some(termination);
+        };
+        completion.complete(termination);
     }
-    drop(state);
-    terminal_changed.notify_waiters();
 }
 
 /// Combines reader and writer outcomes into the single public session state.
