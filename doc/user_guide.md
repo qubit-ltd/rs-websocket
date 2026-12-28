@@ -113,6 +113,7 @@ async fn receive_events(
         match next {
             Some(Ok(WsMessage::Text(text))) => {
                 // Shutdown is checked again after this handler finishes.
+                // If shutdown wins the next select, queued events may remain unprocessed.
                 // The application must bound its I/O and decide how unfinished work is recovered.
                 if let Err(error) = handle_job_event(&text).await {
                     eprintln!("application could not process the event: {error}");
@@ -131,7 +132,7 @@ async fn receive_events(
     let close_result = session.close().await;
     match session.termination() {
         Some(qubit_websocket::WsTermination::Closed { code: Some(1000) }) => {
-            println!("protocol close completed; application policy may mark the subscription complete");
+            println!("protocol closed normally; confirm subscription completion from a service-defined event or durable state");
         }
         Some(qubit_websocket::WsTermination::Closed { code: Some(1009) }) => {
             eprintln!("peer rejected a message as too large; record it, stop this subscription, and adjust the request or payload before deciding whether to retry");
@@ -251,11 +252,11 @@ TLS session resumption applies only to later TLS handshakes; it does not reconne
 
 ## Consume the event stream
 
-The `receive_events` helper in the worker setup above handles the stream after the subscription send. Each returned `WsMessage` is an application event for your decoder. The sample calls the application-owned `handle_job_event`; replace its placeholder body with the service's decoding and persistence logic. It must return `Ok(())` only after required business processing and any business acknowledgement have completed. A successful `receive()` only says a message was read from the bounded inbound queue.
+The `receive_events` helper in the worker setup above handles the stream after the subscription send. Each returned `WsMessage` is an application event for your decoder. The sample calls the application-owned `handle_job_event`; replace its placeholder body with the service's decoding and persistence logic. It must return `Ok(())` only after required business processing and any business acknowledgement have completed. A successful `receive()` only says a message was read from the bounded inbound queue. If the shutdown arm wins `select!`, messages still queued for `receive()` may remain unprocessed; stop the worker only after the service's producer and completion policy allows it.
 
-When the close handshake completes, `receive()` returns `None` and `termination()` reports `Closed { code }`. The code is the peer's original status and is interpreted by the application: for this example, `Some(1000)` may mark the subscription complete; `Some(1009)` should record a size rejection and stop blind retries; `None` requires reconciliation against the service protocol. An error is yielded once as `Some(Err(error))`, after which receive returns `None`, and the snapshot reports `Error { kind }`. `close()` initiates a bounded close handshake and is safe to call repeatedly. `Ok(())` means protocol shutdown completed, including a completed `1009` handshake; it does not mean the subscription succeeded. A failed close reply returns an error, and `close()` can also return a terminal error or `Timeout`; handle that result as part of worker shutdown. These example prints do not represent persistence or business acknowledgement.
+When the close handshake completes, `receive()` returns `None` and `termination()` reports `Closed { code }`. The code is the peer's original status and is interpreted by the application: `Some(1000)` means normal protocol closure only, not that the subscription completed; confirm business completion through a service-defined completion event or a durable state that can be checked. `Some(1009)` should record a size rejection and stop blind retries; `None` requires reconciliation against the service protocol. An error is yielded once as `Some(Err(error))`, after which receive returns `None`, and the snapshot reports `Error { kind }`. `close()` initiates a bounded close handshake and is safe to call repeatedly. `Ok(())` means protocol shutdown completed, including a completed `1009` handshake; it does not mean the subscription succeeded. A failed close reply returns an error, and `close()` can also return a terminal error or `Timeout`; handle that result as part of worker shutdown. These example prints do not represent persistence or business acknowledgement.
 
-The service creates the channel and owns its sender and the task handle. Pass the receiver into `subscribe`. `run_worker` observes both the worker and the service shutdown future: if the worker ends first, its result is returned immediately; if shutdown arrives first, the helper sends the one-shot signal and awaits the worker so its `close()` result is observed:
+The service creates the channel and owns its sender and the task handle. Pass the receiver into `subscribe`. `run_worker` observes both the worker and the service shutdown future: if the worker ends first, its result is returned immediately; if shutdown arrives first, the helper sends the one-shot signal and awaits the worker so its `close()` result is observed. A successful worker result reports this worker's processing and protocol shutdown outcome; it does not by itself prove subscription completion:
 
 <!-- doc-example: id=guide_worker group=guide_subscription modes=default,config -->
 ```rust,no_run
@@ -286,7 +287,7 @@ where
 }
 ```
 
-If the sender is dropped without sending, the receiver also completes and the worker takes the same close path. The host should stop producers and send the signal only after they finish. A completed peer close makes `receive()` return `None` with `WsTermination::Closed { code }`; the application interprets the code. A terminal error is yielded once and recorded as `WsTermination::Error`. Local shutdown ends the receive wait, then `close()` starts the bounded handshake. If the peer does not complete it in time, the worker reports `WsErrorKind::Timeout`; a previously recorded terminal error may also be returned. Queue admission is not a peer or business acknowledgement.
+If the sender is dropped without sending, the receiver also completes and the worker takes the same close path. The host should stop producers and send the signal only after they finish. The shutdown arm and `session.receive()` can both be ready; if the shutdown arm wins, the loop exits without draining messages that remain queued. Local shutdown then calls `close()`, and a peer `1000` response confirms normal protocol closure only. Confirm subscription completion through a service-defined business event or checkable durable state, and account for any messages left unprocessed at shutdown. A terminal error is yielded once and recorded as `WsTermination::Error`. If the peer does not complete the bounded handshake in time, the worker reports `WsErrorKind::Timeout`; a previously recorded terminal error may also be returned. Queue admission is not a peer or business acknowledgement.
 
 Connect the subscription function to the worker helper by moving the token into the closure. The host service owns the matching one-shot sender and signals shutdown after stopping producers and waiting for them. If the worker ends first, the helper returns its result without waiting for that signal:
 

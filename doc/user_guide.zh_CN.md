@@ -113,6 +113,7 @@ async fn receive_events(
         match next {
             Some(Ok(WsMessage::Text(text))) => {
                 // Shutdown is checked again after this handler finishes.
+                // If shutdown wins the next select, queued events may remain unprocessed.
                 // The application must bound its I/O and decide how unfinished work is recovered.
                 if let Err(error) = handle_job_event(&text).await {
                     eprintln!("应用无法处理该事件：{error}");
@@ -131,7 +132,7 @@ async fn receive_events(
     let close_result = session.close().await;
     match session.termination() {
         Some(qubit_websocket::WsTermination::Closed { code: Some(1000) }) => {
-            println!("关闭协议已完成；应用可按业务约定将订阅标记为完成");
+            println!("协议正常关闭；请根据服务定义的业务事件或可核对的持久状态确认订阅完成");
         }
         Some(qubit_websocket::WsTermination::Closed { code: Some(1009) }) => {
             eprintln!("对端以消息过大为由拒绝；记录原因并停止本次订阅，调整请求或负载后再决定是否重试");
@@ -251,11 +252,11 @@ TLS 会话恢复只影响后续 TLS 握手；它不会重连已断开的 WebSock
 
 ## 消费事件
 
-worker 示例中的 `receive_events` 会在发送订阅后处理事件流。收到的 `WsMessage` 是交给应用解码器的事件；写入存储、更新任务状态和决定是否确认，都属于业务逻辑。示例调用应用自行实现的 `handle_job_event`；应将函数体替换为服务实际的解码与持久化逻辑，并且只有必要业务处理和业务确认全部完成后才能返回 `Ok(())`。`receive()` 返回消息仅说明它已从有界入站队列取出。
+worker 示例中的 `receive_events` 会在发送订阅后处理事件流。收到的 `WsMessage` 是交给应用解码器的事件；写入存储、更新任务状态和决定是否确认，都属于业务逻辑。示例调用应用自行实现的 `handle_job_event`；应将函数体替换为服务实际的解码与持久化逻辑，并且只有必要业务处理和业务确认全部完成后才能返回 `Ok(())`。`receive()` 返回消息仅说明它已从有界入站队列取出。如果 `select!` 选中停机分支，仍排在 `receive()` 队列中的消息可能尚未处理；只有服务的生产者和完成策略允许时才应停止 worker。
 
-关闭握手完成后，`receive()` 返回 `None`，`termination()` 为 `Closed { code }`，其中状态码保留对端原值，业务含义由应用判断。本例可将 `Some(1000)` 作为订阅完成条件；`Some(1009)` 应记录大小拒绝、停止本次订阅，并调整请求或负载后再决定是否重试；`None` 表示结果尚不能判定，应先核对服务状态。事件处理失败时，本例停止消费、执行关闭，再把 `AppError` 交给调用方；应用也可选择有限重试或隔离，但必须保证业务处理成功后才确认。会话错误通过一次 `Some(Err(error))` 交付，之后 `receive()` 返回 `None`，快照记录 `Error { kind }`。`close()` 发起有时限且可重复调用的关闭握手；对端以 `1009` 关闭但握手已完成时，`close()` 仍可返回 `Ok(())`，这只证明协议收尾成功，不代表订阅成功。关闭回包失败会返回错误；已有终态错误或超时也会从 `close()` 返回，worker 应处理结果。
+关闭握手完成后，`receive()` 返回 `None`，`termination()` 为 `Closed { code }`，其中状态码保留对端原值，业务含义由应用判断。`Some(1000)` 只表示协议正常关闭，不表示订阅已完成；应通过服务定义的业务完成事件或可核对的持久状态确认业务完成。`Some(1009)` 应记录大小拒绝、停止本次订阅，并调整请求或负载后再决定是否重试；`None` 表示结果尚不能判定，应先核对服务状态。事件处理失败时，本例停止消费、执行关闭，再把 `AppError` 交给调用方；应用也可选择有限重试或隔离，但必须保证业务处理成功后才确认。会话错误通过一次 `Some(Err(error))` 交付，之后 `receive()` 返回 `None`，快照记录 `Error { kind }`。`close()` 发起有时限且可重复调用的关闭握手；对端以 `1009` 关闭但握手已完成时，`close()` 仍可返回 `Ok(())`，这只证明协议收尾成功，不代表订阅成功。关闭回包失败会返回错误；已有终态错误或超时也会从 `close()` 返回，worker 应处理结果。
 
-服务负责创建通道，并持有发送端和任务句柄。将接收端交给 `subscribe`。`run_worker` 同时观察 worker 和服务停机 future：worker 先结束时立即返回其结果；服务停机先到时，helper 发送一次停机信号并等待 worker 结束，以取得 `close()` 结果：
+服务负责创建通道，并持有发送端和任务句柄。将接收端交给 `subscribe`。`run_worker` 同时观察 worker 和服务停机 future：worker 先结束时立即返回其结果；服务停机先到时，helper 发送一次停机信号并等待 worker 结束，以取得 `close()` 结果。worker 成功只说明该 worker 的处理与协议收尾结果，不足以单独证明订阅已完成：
 
 <!-- doc-example: id=guide_worker group=guide_subscription modes=default,config -->
 ```rust,no_run
@@ -286,7 +287,7 @@ where
 }
 ```
 
-如果发送端未发送就被释放，接收端也会结束，worker 会走相同的关闭路径。宿主应先停止生产者并等待其结束，再发送停机信号。对端完成关闭握手后，`receive()` 返回 `None`，快照为 `WsTermination::Closed { code }`，应用再按状态码决定业务处理；终态错误会先交付一次，并记录为 `WsTermination::Error`。本地主动停机则结束接收等待，随后由 `close()` 发起有界握手。若对端未能及时完成握手，worker 返回 `WsErrorKind::Timeout`；如果会话已有终态错误，也可能由 `close()` 返回该错误。队列接纳消息不等于对端收到或业务确认。
+如果发送端未发送就被释放，接收端也会结束，worker 会走相同的关闭路径。宿主应先停止生产者并等待其结束，再发送停机信号。停机分支与 `session.receive()` 可能同时就绪；若 `select!` 选中停机分支，循环会退出，不会继续取出队列里剩余的消息。本地主动停机随后调用 `close()`；对端以 `1000` 响应只确认协议正常关闭。请通过服务定义的业务完成事件或可核对的持久状态确认订阅完成，并计入停机时尚未处理的消息。终态错误会先交付一次，并记录为 `WsTermination::Error`。若对端未能及时完成有界握手，worker 返回 `WsErrorKind::Timeout`；如果会话已有终态错误，也可能由 `close()` 返回该错误。队列接纳消息不等于对端收到或业务确认。
 
 可以将订阅函数连接到 worker helper，并把 token 移入闭包。宿主服务持有对应的一次性通道发送端，在停止生产者并等待其结束后发送停机信号。如果 worker 先结束，helper 会直接返回其结果，无需等待该信号：
 
