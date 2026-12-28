@@ -661,7 +661,7 @@ impl WebSocketContext {
                     _ if frame.payload().len() > 125 => {
                         Err(Error::Protocol(ProtocolError::ControlFrameTooBig))
                     }
-                    OpCtl::Close => Ok(self.do_close(frame.into_close()?).map(Message::Close)),
+                    OpCtl::Close => self.do_close(frame.into_close()?).map(|close| close.map(Message::Close)),
                     OpCtl::Reserved(i) => {
                         Err(Error::Protocol(ProtocolError::UnknownControlFrameType(i)))
                     }
@@ -715,37 +715,36 @@ impl WebSocketContext {
 
     /// Received a close frame. Tells if we need to return a close frame to the user.
     #[allow(clippy::option_option)]
-    fn do_close(&mut self, close: Option<CloseFrame>) -> Option<Option<CloseFrame>> {
+    fn do_close(&mut self, close: Option<CloseFrame>) -> Result<Option<Option<CloseFrame>>> {
         debug!("Received close frame: {close:?}");
+        if close.as_ref().is_some_and(|frame| !frame.code.is_allowed()) {
+            if self.state == WebSocketState::Active {
+                self.state = WebSocketState::ClosedByPeer;
+            }
+            self.set_additional(Frame::close(Some(CloseFrame {
+                code: CloseCode::Protocol,
+                reason: Utf8Bytes::from_static("Protocol violation"),
+            })));
+            return Err(Error::Protocol(ProtocolError::InvalidCloseSequence));
+        }
         match self.state {
             WebSocketState::Active => {
                 self.state = WebSocketState::ClosedByPeer;
-
-                let close = close.map(|frame| {
-                    if !frame.code.is_allowed() {
-                        CloseFrame {
-                            code: CloseCode::Protocol,
-                            reason: Utf8Bytes::from_static("Protocol violation"),
-                        }
-                    } else {
-                        frame
-                    }
-                });
 
                 let reply = Frame::close(close.clone());
                 debug!("Replying to close with {reply:?}");
                 self.set_additional(reply);
 
-                Some(close)
+                Ok(Some(close))
             }
             WebSocketState::ClosedByPeer | WebSocketState::CloseAcknowledged => {
                 // It is already closed, just ignore.
-                None
+                Ok(None)
             }
             WebSocketState::ClosedByUs => {
-                // We received a reply.
+                // A valid Close frame confirms our close request.
                 self.state = WebSocketState::CloseAcknowledged;
-                Some(close)
+                Ok(Some(close))
             }
             WebSocketState::Terminated => unreachable!(),
         }

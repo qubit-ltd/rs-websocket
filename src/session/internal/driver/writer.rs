@@ -72,10 +72,10 @@ where
             biased;
             changed = peer_closed.changed() => {
                 if changed.is_err() {
-                    return finish_writer(&mut sink, CloseAction::PeerWatchEnded, &mut peer_closed, close_timeout, capacity).await;
+                    return finish_writer(&mut sink, CloseAction::PeerWatchEnded, &mut close, &mut peer_closed, close_timeout, capacity).await;
                 }
                 if peer_closed.borrow().is_some() {
-                    return finish_writer(&mut sink, CloseAction::PeerClosed, &mut peer_closed, close_timeout, capacity).await;
+                    return finish_writer(&mut sink, CloseAction::PeerClosed, &mut close, &mut peer_closed, close_timeout, capacity).await;
                 }
             }
             changed = close.changed() => {
@@ -86,6 +86,7 @@ where
                         return finish_writer(
                             &mut sink,
                             CloseAction::Local,
+                            &mut close,
                             &mut peer_closed,
                             close_timeout,
                             capacity,
@@ -96,6 +97,18 @@ where
                         return finish_writer(
                             &mut sink,
                             CloseAction::SlowConsumer,
+                            &mut close,
+                            &mut peer_closed,
+                            close_timeout,
+                            capacity,
+                        )
+                        .await;
+                    }
+                    Some(CloseRequest::ProtocolError) => {
+                        return finish_writer(
+                            &mut sink,
+                            CloseAction::ProtocolError,
+                            &mut close,
                             &mut peer_closed,
                             close_timeout,
                             capacity,
@@ -128,11 +141,12 @@ where
                             PingFlushResult::CloseChanged { request: None } => {}
                             PingFlushResult::PeerClosed => {
                                 if peer_closed.borrow().is_none() {
-                                    return finish_writer(&mut sink, CloseAction::PeerWatchEnded, &mut peer_closed, close_timeout, capacity).await;
+                                    return finish_writer(&mut sink, CloseAction::PeerWatchEnded, &mut close, &mut peer_closed, close_timeout, capacity).await;
                                 }
                                 return finish_writer(
                                     &mut sink,
                                     CloseAction::PeerClosed,
+                                    &mut close,
                                     &mut peer_closed,
                                     close_timeout,
                                     capacity,
@@ -145,6 +159,7 @@ where
                                 return finish_writer(
                                     &mut sink,
                                     CloseAction::Local,
+                                    &mut close,
                                     &mut peer_closed,
                                     close_timeout,
                                     capacity,
@@ -157,6 +172,20 @@ where
                                 return finish_writer(
                                     &mut sink,
                                     CloseAction::SlowConsumer,
+                                    &mut close,
+                                    &mut peer_closed,
+                                    close_timeout,
+                                    capacity,
+                                )
+                                .await;
+                            }
+                            PingFlushResult::CloseChanged {
+                                request: Some(CloseRequest::ProtocolError),
+                            } => {
+                                return finish_writer(
+                                    &mut sink,
+                                    CloseAction::ProtocolError,
+                                    &mut close,
                                     &mut peer_closed,
                                     close_timeout,
                                     capacity,
@@ -288,21 +317,26 @@ where
             SendEvent::PeerClosed => {
                 if peer_closed.borrow().is_some() {
                     return SendResult::Exit(
-                        finish_writer(sink, CloseAction::PeerClosed, peer_closed, close_timeout, capacity).await,
+                        finish_writer(sink, CloseAction::PeerClosed, close, peer_closed, close_timeout, capacity).await,
                     );
                 }
                 return SendResult::Exit(
-                    finish_writer(sink, CloseAction::PeerWatchEnded, peer_closed, close_timeout, capacity).await,
+                    finish_writer(sink, CloseAction::PeerWatchEnded, close, peer_closed, close_timeout, capacity).await,
                 );
             }
             SendEvent::Close(Some(CloseRequest::Local)) | SendEvent::Close(None) => {
                 return SendResult::Exit(
-                    finish_writer(sink, CloseAction::Local, peer_closed, close_timeout, capacity).await,
+                    finish_writer(sink, CloseAction::Local, close, peer_closed, close_timeout, capacity).await,
                 );
             }
             SendEvent::Close(Some(CloseRequest::SlowConsumer)) => {
                 return SendResult::Exit(
-                    finish_writer(sink, CloseAction::SlowConsumer, peer_closed, close_timeout, capacity).await,
+                    finish_writer(sink, CloseAction::SlowConsumer, close, peer_closed, close_timeout, capacity).await,
+                );
+            }
+            SendEvent::Close(Some(CloseRequest::ProtocolError)) => {
+                return SendResult::Exit(
+                    finish_writer(sink, CloseAction::ProtocolError, close, peer_closed, close_timeout, capacity).await,
                 );
             }
             SendEvent::Ping => match ping_flush_until(sink, deadline, close, peer_closed, capacity).await {
@@ -318,12 +352,12 @@ where
                 PingFlushResult::PeerClosed => {
                     if peer_closed.borrow().is_none() {
                         return SendResult::Exit(
-                            finish_writer(sink, CloseAction::PeerWatchEnded, peer_closed, close_timeout, capacity)
+                            finish_writer(sink, CloseAction::PeerWatchEnded, close, peer_closed, close_timeout, capacity)
                                 .await,
                         );
                     }
                     return SendResult::Exit(
-                        finish_writer(sink, CloseAction::PeerClosed, peer_closed, close_timeout, capacity).await,
+                        finish_writer(sink, CloseAction::PeerClosed, close, peer_closed, close_timeout, capacity).await,
                     );
                 }
                 PingFlushResult::CloseChanged {
@@ -332,14 +366,22 @@ where
                 | PingFlushResult::CloseChanged { request: None }
                 | PingFlushResult::CloseWatchClosed => {
                     return SendResult::Exit(
-                        finish_writer(sink, CloseAction::Local, peer_closed, close_timeout, capacity).await,
+                        finish_writer(sink, CloseAction::Local, close, peer_closed, close_timeout, capacity).await,
                     );
                 }
                 PingFlushResult::CloseChanged {
                     request: Some(CloseRequest::SlowConsumer),
                 } => {
                     return SendResult::Exit(
-                        finish_writer(sink, CloseAction::SlowConsumer, peer_closed, close_timeout, capacity).await,
+                        finish_writer(sink, CloseAction::SlowConsumer, close, peer_closed, close_timeout, capacity).await,
+                    );
+                }
+                PingFlushResult::CloseChanged {
+                    request: Some(CloseRequest::ProtocolError),
+                } => {
+                    return SendResult::Exit(
+                        finish_writer(sink, CloseAction::ProtocolError, close, peer_closed, close_timeout, capacity)
+                            .await,
                     );
                 }
             },

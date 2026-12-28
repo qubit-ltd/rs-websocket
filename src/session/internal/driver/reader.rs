@@ -16,6 +16,7 @@ use tokio::sync::Notify;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Error as TungsteniteError;
+use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
 use super::super::bounded_queue::BoundedQueue;
@@ -139,6 +140,10 @@ where
                                 let _ = peer_closed.send(Some(code));
                                 return ReadResult::Closed(code);
                             }
+                            EnqueueResult::ProtocolError => {
+                                let _ = close_tx.send(Some(CloseRequest::ProtocolError));
+                                return ReadResult::Error(WsErrorKind::Protocol.into());
+                            }
                             EnqueueResult::Overflow => {
                                 let _ = close_tx.send(Some(CloseRequest::SlowConsumer));
                                 return ReadResult::Error(WsErrorKind::InboundBackpressure.into());
@@ -162,7 +167,12 @@ where
                     }
                     Some(Ok(_)) => {}
                     Some(Err(error)) => {
-                        let _ = close_tx.send(Some(CloseRequest::Local));
+                        let request = if matches!(error, TungsteniteError::Protocol(ProtocolError::InvalidCloseSequence)) {
+                            CloseRequest::ProtocolError
+                        } else {
+                            CloseRequest::Local
+                        };
+                        let _ = close_tx.send(Some(request));
                         return ReadResult::Error(SessionFailure::from_tungstenite(&error, capacity));
                     }
                     None => {
@@ -255,6 +265,9 @@ where
                         return EnqueueResult::Overflow;
                     }
                     Some(Ok(_)) => {}
+                    Some(Err(TungsteniteError::Protocol(ProtocolError::InvalidCloseSequence))) => {
+                        return EnqueueResult::ProtocolError;
+                    }
                     Some(Err(error)) => return EnqueueResult::Error(SessionFailure::from_tungstenite(&error, capacity)),
                     None => return EnqueueResult::Error(WsErrorKind::Protocol.into()),
                 }

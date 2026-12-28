@@ -39,4 +39,6 @@ pub(super) enum EnqueueResult {
         /// Classified cause of the read failure.
         SessionFailure,
     ),
+    /// A malformed peer Close failed and the backend queued a `1002` reply.
+    ProtocolError,
 }
