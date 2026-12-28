@@ -1414,6 +1414,76 @@ async fn test_peer_close_1009_is_preserved_in_public_termination() {
 }
 
 #[tokio::test]
+async fn test_peer_close_1014_is_echoed_and_preserved_in_public_termination() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+    let address = listener.local_addr().expect("listener address");
+    let peer = spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept client");
+        let mut websocket = accept_async(socket).await.expect("handshake");
+        websocket
+            .send(Message::Close(Some(CloseFrame {
+                code: CloseCode::Iana(1014),
+                reason: "bad gateway".into(),
+            })))
+            .await
+            .expect("peer sends 1014 Close");
+        loop {
+            match peer_message(&mut websocket).await.expect("client Close reply") {
+                Message::Close(Some(frame)) => break u16::from(frame.code),
+                Message::Close(None) => break 1005,
+                _ => {}
+            }
+        }
+    });
+    let client = WsClient::builder().build().expect("valid client");
+    let mut session = time::timeout(DEADLINE, client.connect(&format!("ws://{address}/")))
+        .await
+        .expect("connect deadline")
+        .expect("connect");
+
+    assert!(receive_until!(&mut session).is_none());
+    time::timeout(DEADLINE, session.close())
+        .await
+        .expect("close deadline")
+        .expect("close after peer Close");
+    assert_eq!(session.termination(), Some(WsTermination::Closed { code: Some(1014) }));
+    assert_eq!(peer_join(peer).await, 1014, "client must echo the 1014 Close code");
+}
+
+#[tokio::test]
+async fn test_local_close_then_peer_1014_is_preserved_in_public_termination() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+    let address = listener.local_addr().expect("listener address");
+    let peer = spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept client");
+        let websocket = accept_async(socket).await.expect("handshake");
+        let mut socket = websocket.into_inner();
+        let client_close = peer_raw_close_reply(&mut socket).await;
+        socket
+            .write_all(&[0x88, 0x02, 0x03, 0xf6])
+            .await
+            .expect("peer sends 1014 only after reading client Close");
+        client_close
+    });
+    let client = WsClient::builder().build().expect("valid client");
+    let mut session = time::timeout(DEADLINE, client.connect(&format!("ws://{address}/")))
+        .await
+        .expect("connect deadline")
+        .expect("connect");
+
+    time::timeout(DEADLINE, session.close())
+        .await
+        .expect("close deadline")
+        .expect("local close handshake succeeds");
+    assert_eq!(session.termination(), Some(WsTermination::Closed { code: Some(1014) }));
+    assert_eq!(
+        peer_join(peer).await,
+        None,
+        "peer must read the client Close with an empty payload"
+    );
+}
+
+#[tokio::test]
 async fn test_peer_close_1002_is_preserved_in_public_termination() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
     let address = listener.local_addr().expect("listener address");
