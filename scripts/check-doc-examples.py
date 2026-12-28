@@ -158,7 +158,7 @@ def compile_mode(documents: dict[str, list[Example]], manifest: dict, mode: str,
                     dependencies.append(f'{name} = {{ version = "{dependency["version"]}"{suffix} }}')
             if needs_qubit_config:
                 dependencies.append(f'qubit-config = {{ version = "{config_version}", default-features = false }}')
-            (crate / "Cargo.toml").write_text('[package]\nname = "doc-' + group_name + '"\nversion = "0.0.0"\nedition = "2024"\n\n[dependencies]\n' + "\n".join(dependencies) + "\n", encoding="utf-8")
+            (crate / "Cargo.toml").write_text('[package]\nname = "doc-' + group_name + '"\nversion = "0.0.0"\nedition = "2024"\n\n[workspace]\nresolver = "3"\n\n[dependencies]\n' + "\n".join(dependencies) + "\n", encoding="utf-8")
             source = "\n".join(f"// {b.path}:{b.line} [{b.example_id}]\n{b.source}" for b in blocks)
             (crate / "src").mkdir()
             (crate / "src/lib.rs").write_text(source, encoding="utf-8")

@@ -83,6 +83,7 @@ class MarkdownExtractionTests(unittest.TestCase):
             def fake_cargo(command, **_kwargs):
                 manifest_path = Path(command[command.index("--manifest-path") + 1])
                 generated = tomllib.loads(manifest_path.read_text())
+                self.assertEqual(generated["workspace"], {"resolver": "3"})
                 dependencies = generated["dependencies"]
                 self.assertEqual(dependencies["qubit-websocket"]["path"], str(module.ROOT))
                 captured[generated["package"]["name"]] = dependencies
