@@ -792,7 +792,11 @@ async fn test_accept_header_requires_exactly_one_matching_value() {
             .expect("invalid Accept response should finish before timeout"),
         );
         assert_eq!(error.kind(), WsErrorKind::Handshake, "case: {case:?}");
-        assert_eq!(error.handshake_failure(), Some(WsHandshakeFailure::Accept), "case: {case:?}");
+        assert_eq!(
+            error.handshake_failure(),
+            Some(WsHandshakeFailure::Accept),
+            "case: {case:?}"
+        );
     }
 
     let address = serve_raw_response(ResponseCase::ValidNoExtensions).await;
