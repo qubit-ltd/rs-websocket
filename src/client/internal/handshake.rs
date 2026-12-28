@@ -9,11 +9,11 @@
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 
-use http::header::HeaderName;
 use http::HeaderMap;
 use http::HeaderValue;
 use http::Request;
 use http::Uri;
+use http::header::HeaderName;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_tungstenite::Connector;
@@ -199,12 +199,13 @@ fn build_request(uri: Uri, options: &WsClientOptions, headers: &HeaderMap) -> Re
 }
 
 /// Validates caller headers without changing the request.
+///
+/// # Parameters
+///
+/// - `headers`: Caller-provided names checked against handshake-owned headers.
 fn validate_request_headers(headers: &HeaderMap) -> Result<(), WsError> {
     if headers.keys().any(|name| {
-        name == "host"
-            || name == "connection"
-            || name == "upgrade"
-            || name.as_str().starts_with("sec-websocket-")
+        name == "host" || name == "connection" || name == "upgrade" || name.as_str().starts_with("sec-websocket-")
     }) {
         return Err(WsError::new(WsErrorKind::InvalidConfig));
     }
@@ -212,6 +213,12 @@ fn validate_request_headers(headers: &HeaderMap) -> Result<(), WsError> {
 }
 
 /// Adds all values from a previously validated header set using fallible APIs.
+///
+/// # Parameters
+///
+/// - `target`: Request headers that receive the accepted values.
+/// - `headers`: Validated header values to append.
+/// - `replaced_names`: Header names that must keep their existing values.
 fn append_header_values(
     target: &mut HeaderMap,
     headers: &HeaderMap,

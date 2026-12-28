@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use futures_util::SinkExt;
 use futures_util::StreamExt;
-use http::header::HeaderName;
 use http::HeaderMap;
 use http::Request;
+use http::header::HeaderName;
 use qubit_websocket::WsClient;
 use qubit_websocket::WsError;
 use qubit_websocket::WsErrorKind;
@@ -223,7 +223,10 @@ async fn test_header_capacity_errors_happen_before_tcp_connect() {
         accepted_headers += 1;
     }
     assert!(capacity_reached, "HeaderMap boundary was not reached");
-    assert!(accepted_headers > 10_000, "unexpected HeaderMap boundary: {accepted_headers}");
+    assert!(
+        accepted_headers > 10_000,
+        "unexpected HeaderMap boundary: {accepted_headers}"
+    );
     let error = expect_error(
         WsClient::builder()
             .headers(oversized_defaults)

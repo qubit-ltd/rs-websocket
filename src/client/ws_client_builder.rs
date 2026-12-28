@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use http::HeaderMap;
 use http::HeaderName;
+#[cfg(test)]
 use http::HeaderValue;
 
 use crate::WsError;
@@ -231,32 +232,6 @@ fn validate_user_headers(headers: &HeaderMap) -> Result<(), WsError> {
     Ok(())
 }
 
-/// Applies one caller-supplied header set, replacing each matching name as a
-/// whole.
-///
-/// All values for a name in `headers` are appended in their original order, so
-/// repeated values within this source are preserved. A later source therefore
-/// replaces every earlier value for the same name without affecting other
-/// names. Headers owned by the WebSocket protocol are rejected before `target`
-/// changes.
-///
-/// Returns `InvalidConfig` if a reserved header is present.
-///
-/// # Parameters
-///
-/// - `target`: Header map to update after validation succeeds.
-/// - `headers`: Caller-supplied headers to apply.
-pub(super) fn apply_user_headers(target: &mut HeaderMap, headers: &HeaderMap) -> Result<(), WsError> {
-    validate_user_headers(headers)?;
-    for name in headers.keys() {
-        target.remove(name);
-        for value in headers.get_all(name) {
-            target.append(name.clone(), value.clone());
-        }
-    }
-    Ok(())
-}
-
 /// Appends the validated subprotocol offer as the handshake request header.
 ///
 /// Returns `InvalidConfig` if the joined value cannot be represented as a
@@ -266,6 +241,7 @@ pub(super) fn apply_user_headers(target: &mut HeaderMap, headers: &HeaderMap) ->
 ///
 /// - `headers`: Request headers receiving the protocol offer.
 /// - `protocols`: Validated ordered protocol tokens to join into the offer.
+#[cfg(test)]
 pub(super) fn append_subprotocol_header(headers: &mut HeaderMap, protocols: &[String]) -> Result<(), WsError> {
     if protocols.is_empty() {
         return Ok(());

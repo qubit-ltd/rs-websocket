@@ -34,6 +34,7 @@ use crate::error::WsTermination;
 use crate::options::WsSessionLimits;
 
 mod close;
+mod driver_completion;
 mod reader;
 mod writer;
 
@@ -41,6 +42,7 @@ mod writer;
 use close::finish_writer;
 #[cfg(test)]
 use close::timeout_flush;
+use driver_completion::DriverCompletion;
 #[cfg(test)]
 use reader::enqueue_while_polling_control;
 use reader::read_loop;
@@ -67,57 +69,6 @@ use super::send_result::SendResult;
 
 /// Represents the concrete WebSocket stream handled by the session driver.
 type WsSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-/// Closes the outbound queue and publishes one terminal state when the driver
-/// completes or its future is dropped.
-struct DriverCompletion {
-    outbound: super::BoundedQueue,
-    terminal: Arc<std::sync::Mutex<Option<TerminalState>>>,
-    terminal_changed: Arc<Notify>,
-    active: bool,
-}
-
-impl DriverCompletion {
-    /// Creates the completion guard before the driver future is first polled.
-    fn new(context: &DriverContext) -> Self {
-        Self {
-            outbound: context.outbound.clone(),
-            terminal: context.terminal.clone(),
-            terminal_changed: context.terminal_changed.clone(),
-            active: true,
-        }
-    }
-
-    /// Closes outbound admission and publishes only if no terminal state won.
-    fn complete(mut self, termination: TerminalState) {
-        self.publish(termination);
-        self.active = false;
-    }
-
-    /// Closes outbound admission and publishes one terminal snapshot.
-    fn publish(&self, termination: TerminalState) {
-        self.outbound.close();
-        let mut state = self.terminal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let published = if state.is_none() {
-            *state = Some(termination);
-            true
-        } else {
-            false
-        };
-        drop(state);
-        if published {
-            self.terminal_changed.notify_waiters();
-        }
-    }
-}
-
-impl Drop for DriverCompletion {
-    fn drop(&mut self) {
-        if self.active {
-            self.publish(TerminalState::error(WsErrorKind::Internal));
-        }
-    }
-}
 
 /// Runs the socket lifecycle while transferring each queue and signal to its
 /// reader or writer loop. The driver publishes a terminal state only after
@@ -174,7 +125,8 @@ where
         } = limits;
         let ping = Arc::new(Notify::new());
         // `None` means no peer Close was observed; `Some(None)` means the peer
-        // sent Close without a status code; `Some(Some(code))` retains its code.
+        // sent Close without a status code; `Some(Some(code))` retains its
+        // code.
         let (peer_closed, peer_closed_rx) = watch::channel(None);
         let _peer_closed_keepalive = peer_closed.clone();
         let peer_closed_snapshot = peer_closed_rx.clone();
