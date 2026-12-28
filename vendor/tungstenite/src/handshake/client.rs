@@ -278,7 +278,12 @@ impl VerifyData {
 
         if let Some(returned_subprotocol) = headers.get("Sec-WebSocket-Protocol") {
             if let Some(accepted_subprotocols) = &self.subprotocols {
-                if !accepted_subprotocols.contains(&returned_subprotocol.to_str()?.to_string()) {
+                let returned_subprotocol = returned_subprotocol.to_str().map_err(|_| {
+                    Error::Protocol(ProtocolError::SecWebSocketSubProtocolError(
+                        SubProtocolError::InvalidSubProtocol,
+                    ))
+                })?;
+                if !accepted_subprotocols.contains(&returned_subprotocol.to_string()) {
                     return Err(Error::Protocol(ProtocolError::SecWebSocketSubProtocolError(
                         SubProtocolError::InvalidSubProtocol,
                     )));

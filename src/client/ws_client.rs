@@ -94,6 +94,7 @@ impl WsClient {
     /// # Errors
     ///
     /// Returns a [`WsError`] when the URL or client configuration is invalid,
+    /// including when configured headers exceed the HTTP header map capacity,
     /// or when DNS, TCP, TLS, the handshake, the protocol, or a timeout fails.
     pub async fn connect(&self, url: &str) -> Result<WsSession, WsError> {
         self.connect_with(url, HeaderMap::new()).await
@@ -103,8 +104,9 @@ impl WsClient {
     ///
     /// Per-connection values replace default values of the same header name;
     /// headers owned by the WebSocket handshake are rejected as
-    /// `InvalidConfig`. The URL and connection errors have the same conditions
-    /// as [`WsClient::connect`].
+    /// `InvalidConfig`. The combined header map is capacity checked before TCP
+    /// connection, and a capacity error is reported as `InvalidConfig`. The URL
+    /// and connection errors have the same conditions as [`WsClient::connect`].
     ///
     /// # Parameters
     ///
@@ -118,9 +120,10 @@ impl WsClient {
     /// # Errors
     ///
     /// Returns a [`WsError`] when the URL or client configuration is invalid,
-    /// caller headers include handshake-owned fields, or a connection stage
-    /// fails as described by [`WsClient::connect`], including an incompatible
-    /// installed rustls provider for WSS.
+    /// caller headers include handshake-owned fields, the combined header map
+    /// exceeds its capacity, or a connection stage fails as described by
+    /// [`WsClient::connect`], including an incompatible installed rustls
+    /// provider for WSS.
     pub async fn connect_with(&self, url: &str, headers: HeaderMap) -> Result<WsSession, WsError> {
         let connected = connect_socket(url, &self.options, &self.tls_config_cache, &headers).await?;
         Ok(WsSession::from_connected(connected, self.options.limits.clone()))
