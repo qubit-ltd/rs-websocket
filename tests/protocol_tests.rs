@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use futures_util::SinkExt;
 use futures_util::StreamExt;
+use http::header::HeaderName;
 use http::HeaderMap;
 use http::Request;
 use qubit_websocket::WsClient;
@@ -187,6 +188,52 @@ async fn test_connect_with_sends_all_connection_header_values_and_replaces_defau
     .expect("local server should accept the handshake");
     drop(session);
     timeout(TEST_TIMEOUT, peer).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn test_header_capacity_errors_happen_before_tcp_connect() {
+    // HeaderMap accepts up to its documented practical maximum. Each source
+    // remains valid on its own, while their disjoint merge exceeds that limit.
+    const SOURCE_HEADERS: usize = 17_000;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+
+    let mut defaults = HeaderMap::new();
+    let mut connection = HeaderMap::new();
+    for index in 0..SOURCE_HEADERS {
+        let default_name = HeaderName::from_bytes(format!("x-default-{index}").as_bytes()).unwrap();
+        let connection_name = HeaderName::from_bytes(format!("x-connection-{index}").as_bytes()).unwrap();
+        defaults.insert(default_name, "a".parse().unwrap());
+        connection.insert(connection_name, "b".parse().unwrap());
+    }
+    let client = WsClient::builder().headers(defaults).build().unwrap();
+    let error = expect_error(client.connect_with(&format!("ws://{address}/"), connection).await);
+    assert_eq!(error.kind(), WsErrorKind::InvalidConfig);
+    assert!(timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+
+    let mut oversized_defaults = HeaderMap::new();
+    let mut accepted_headers = 0;
+    let mut capacity_reached = false;
+    for index in 0..40_000 {
+        let name = HeaderName::from_bytes(format!("x-overflow-{index}").as_bytes()).unwrap();
+        if oversized_defaults.try_insert(name, "a".parse().unwrap()).is_err() {
+            capacity_reached = true;
+            break;
+        }
+        accepted_headers += 1;
+    }
+    assert!(capacity_reached, "HeaderMap boundary was not reached");
+    assert!(accepted_headers > 10_000, "unexpected HeaderMap boundary: {accepted_headers}");
+    let error = expect_error(
+        WsClient::builder()
+            .headers(oversized_defaults)
+            .build()
+            .unwrap()
+            .connect(&format!("ws://{address}/"))
+            .await,
+    );
+    assert_eq!(error.kind(), WsErrorKind::InvalidConfig);
+    assert!(timeout(Duration::from_millis(100), listener.accept()).await.is_err());
 }
 
 fn localhost_test_tls() -> (TlsAcceptor, RootCertStore) {
@@ -514,6 +561,7 @@ enum ResponseCase {
     MissingSubprotocol,
     UnproposedSubprotocol,
     DuplicateSubprotocol,
+    ObsTextSubprotocol,
     Extension(&'static str),
     DuplicateExtensions,
     ValidNoExtensions,
@@ -577,6 +625,10 @@ async fn send_raw_response(mut socket: TcpStream, case: ResponseCase) -> io::Res
         ),
         ResponseCase::DuplicateSubprotocol => format!(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: chat\r\nSec-WebSocket-Protocol: chat\r\n\r\n"
+        ),
+        ResponseCase::ObsTextSubprotocol => format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: protocol-secret-marker-{}\r\n\r\n",
+            char::from(0x80),
         ),
         ResponseCase::Extension(value) => format!(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Extensions: {value}\r\n\r\n"
@@ -717,6 +769,7 @@ async fn test_rejects_non_success_and_malformed_handshakes_by_category() {
         (ResponseCase::MissingSubprotocol, WsHandshakeFailure::Subprotocol),
         (ResponseCase::UnproposedSubprotocol, WsHandshakeFailure::Subprotocol),
         (ResponseCase::DuplicateSubprotocol, WsHandshakeFailure::Subprotocol),
+        (ResponseCase::ObsTextSubprotocol, WsHandshakeFailure::Subprotocol),
     ];
     for (case, expected) in cases {
         let address = serve_raw_response(case).await;
@@ -732,6 +785,8 @@ async fn test_rejects_non_success_and_malformed_handshakes_by_category() {
         );
         assert_eq!(error.kind(), WsErrorKind::Handshake, "case: {expected:?}");
         assert_eq!(error.handshake_failure(), Some(expected));
+        assert!(!format!("{error:?}").contains("protocol-secret-marker"));
+        assert!(!error.to_string().contains("protocol-secret-marker"));
         if let WsHandshakeFailure::Status(status) = expected {
             assert_eq!(error.status_code(), Some(status));
         }

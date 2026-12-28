@@ -9,7 +9,9 @@
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 
+use http::header::HeaderName;
 use http::HeaderMap;
+use http::HeaderValue;
 use http::Request;
 use http::Uri;
 use tokio::net::TcpStream;
@@ -23,8 +25,6 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use super::ConnectedSocket;
 use super::TlsConfigCache;
-use crate::client::ws_client_builder::append_subprotocol_header;
-use crate::client::ws_client_builder::apply_user_headers;
 use crate::error::WsError;
 use crate::error::WsErrorKind;
 use crate::error::WsHandshakeFailure;
@@ -162,11 +162,9 @@ fn normalize_tcp_host(host: &str) -> Result<String, WsError> {
 ///
 /// The request starts with tungstenite's standard WebSocket headers, then
 /// configured default headers are applied, followed by per-connection headers;
-/// a per-connection value therefore replaces a default value with the same
-/// name. Both user header sets reject `Host`, `Connection`, `Upgrade`, and
-/// every `Sec-WebSocket-*` header so callers cannot override handshake-owned
-/// fields. Offered subprotocols are added after user headers are validated.
-/// Invalid header names or values return `InvalidConfig`.
+/// a per-connection value therefore replaces all default values with the same
+/// name. Both user header sets are validated before applying either set, and
+/// capacity errors return `InvalidConfig` before a TCP connection is opened.
 ///
 /// # Parameters
 ///
@@ -183,11 +181,53 @@ fn normalize_tcp_host(host: &str) -> Result<String, WsError> {
 ///
 /// Returns `InvalidConfig` when a header or subprotocol is invalid.
 fn build_request(uri: Uri, options: &WsClientOptions, headers: &HeaderMap) -> Result<Request<()>, WsError> {
+    validate_request_headers(&options.headers)?;
+    validate_request_headers(headers)?;
+
     let mut request = uri.into_client_request().map_err(|_| invalid_url())?;
-    apply_user_headers(request.headers_mut(), &options.headers)?;
-    apply_user_headers(request.headers_mut(), headers)?;
-    append_subprotocol_header(request.headers_mut(), &options.subprotocols)?;
+    let target = request.headers_mut();
+    append_header_values(target, &options.headers, headers)?;
+    append_header_values(target, headers, &HeaderMap::new())?;
+    if !options.subprotocols.is_empty() {
+        let value = HeaderValue::from_str(&options.subprotocols.join(", "))
+            .map_err(|_| WsError::new(WsErrorKind::InvalidConfig))?;
+        target
+            .try_insert(HeaderName::from_static("sec-websocket-protocol"), value)
+            .map_err(|_| WsError::new(WsErrorKind::InvalidConfig))?;
+    }
     Ok(request)
+}
+
+/// Validates caller headers without changing the request.
+fn validate_request_headers(headers: &HeaderMap) -> Result<(), WsError> {
+    if headers.keys().any(|name| {
+        name == "host"
+            || name == "connection"
+            || name == "upgrade"
+            || name.as_str().starts_with("sec-websocket-")
+    }) {
+        return Err(WsError::new(WsErrorKind::InvalidConfig));
+    }
+    Ok(())
+}
+
+/// Adds all values from a previously validated header set using fallible APIs.
+fn append_header_values(
+    target: &mut HeaderMap,
+    headers: &HeaderMap,
+    replaced_names: &HeaderMap,
+) -> Result<(), WsError> {
+    for name in headers.keys() {
+        if replaced_names.contains_key(name) {
+            continue;
+        }
+        for value in headers.get_all(name) {
+            target
+                .try_append(name.clone(), value.clone())
+                .map_err(|_| WsError::new(WsErrorKind::InvalidConfig))?;
+        }
+    }
+    Ok(())
 }
 
 /// Parses and validates an endpoint accepted by the WebSocket client.
