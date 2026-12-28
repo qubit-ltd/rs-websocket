@@ -249,7 +249,12 @@ impl VerifyData {
         // the |Sec-WebSocket-Accept| contains a value other than the
         // base64-encoded SHA-1 of ... the client MUST _Fail the WebSocket
         // Connection_. (RFC 6455)
-        if !headers.get("Sec-WebSocket-Accept").map(|h| h == &self.accept_key).unwrap_or(false) {
+        let mut accept_values = headers.get_all("Sec-WebSocket-Accept").iter();
+        let valid_accept = match (accept_values.next(), accept_values.next()) {
+            (Some(value), None) => value.as_bytes() == self.accept_key.as_bytes(),
+            _ => false,
+        };
+        if !valid_accept {
             return Err(Error::Protocol(ProtocolError::SecWebSocketAcceptKeyMismatch));
         }
         // 5.  If the response includes a |Sec-WebSocket-Extensions| header
