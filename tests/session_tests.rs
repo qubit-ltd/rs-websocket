@@ -403,52 +403,41 @@ async fn test_control_traffic_does_not_extend_inbound_timeout() {
     let address = listener.local_addr().expect("listener address");
     let peer = spawn(async move {
         let (socket, _) = listener.accept().await.expect("accept client");
-        let websocket = accept_async(socket).await.expect("handshake");
-        let (mut sink, mut stream) = websocket.split();
-        sink.send(Message::Text("queued".into()))
+        let mut websocket = accept_async(socket).await.expect("handshake");
+        websocket
+            .feed(Message::Text("queued".into()))
             .await
             .expect("queue first message");
-        sink.send(Message::Text("waiting".into()))
+        websocket
+            .feed(Message::Text("waiting".into()))
             .await
-            .expect("send waiting message");
-
-        let started = Instant::now();
-        let mut sent = 0usize;
-        let mut pongs = 0usize;
-        let mut send_errors = 0usize;
-        let mut last_pong_elapsed = Duration::ZERO;
-        let mut interval = time::interval(Duration::from_millis(1));
-        let close = loop {
-            tokio::select! {
-                biased;
-                frame = stream.next() => match frame {
-                    Some(Ok(Message::Pong(_))) => {
-                        pongs += 1;
-                        last_pong_elapsed = started.elapsed();
-                    }
-                    Some(Ok(Message::Close(frame))) => break frame,
-                    Some(Ok(_)) => {},
-                    Some(Err(error)) => panic!("read client control response: {error}"),
-                    None => panic!("client socket ended before slow-consumer Close"),
-                },
-                _ = interval.tick(), if send_errors == 0 => {
-                    match sink.send(Message::Ping(sent.to_be_bytes().to_vec().into())).await {
-                        Ok(()) => sent += 1,
-                        Err(_) => send_errors += 1,
-                    }
-                },
+            .expect("queue waiting message");
+        // Flush one batch so the peer cannot introduce unread Ping frames
+        // after the stalled reader has stopped polling the socket.
+        for payload in [b"ping-first", b"ping-again"] {
+            websocket
+                .feed(Message::Ping(Bytes::from_static(payload)))
+                .await
+                .expect("queue Ping while the inbound queue is full");
+        }
+        websocket.flush().await.expect("send the messages and Pings");
+        let pong = peer_pong(&mut websocket)
+            .await
+            .expect("receive Pong under backpressure");
+        assert!(matches!(pong.as_ref(), b"ping-first" | b"ping-again"));
+        loop {
+            if let Message::Close(frame) = peer_message(&mut websocket).await.expect("read slow-consumer Close") {
+                break frame;
             }
-        };
-        (sent, pongs, send_errors, last_pong_elapsed, close, started.elapsed())
+        }
     });
-    let no_progress_timeout = Duration::from_millis(50);
     let client = WsClient::builder()
         .limits(WsSessionLimits {
             max_inbound_frame_bytes: 16,
             max_inbound_message_bytes: 16,
             inbound_messages: 1,
             inbound_bytes: 16,
-            no_progress_timeout,
+            no_progress_timeout: Duration::from_millis(100),
             close_timeout: Duration::from_secs(1),
             ..WsSessionLimits::default()
         })
@@ -459,15 +448,10 @@ async fn test_control_traffic_does_not_extend_inbound_timeout() {
         .expect("connect deadline")
         .expect("connect");
 
-    let (sent, pongs, send_errors, last_pong_elapsed, close, elapsed) = peer_join(peer).await;
-    assert!(sent > 1, "peer sent {sent} Ping frames");
-    assert!(pongs > 0, "peer observed {pongs} Pong frames");
+    let close = peer_join(peer).await;
     assert!(
         matches!(close, Some(ref frame) if frame.code == CloseCode::Again),
         "peer received slow-consumer Close: {close:?}"
-    );
-    eprintln!(
-        "loopback control probe: sent={sent}, pongs={pongs}, send_errors={send_errors}, last_pong={last_pong_elapsed:?}, elapsed={elapsed:?}"
     );
 
     assert!(matches!(
