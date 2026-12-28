@@ -560,7 +560,10 @@ enum ResponseCase {
     MissingConnection,
     Connection(&'static str),
     DuplicateConnection(&'static str, &'static str),
+    MissingAccept,
     BadAccept,
+    DuplicateAcceptSame,
+    ConflictingAccept,
     MissingSubprotocol,
     UnproposedSubprotocol,
     DuplicateSubprotocol,
@@ -619,7 +622,14 @@ async fn send_raw_response(mut socket: TcpStream, case: ResponseCase) -> io::Res
         ResponseCase::DuplicateConnection(first, second) => format!(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: {first}\r\nConnection: {second}\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
         ),
+        ResponseCase::MissingAccept => "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".to_owned(),
         ResponseCase::BadAccept => "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wrong\r\n\r\n".to_owned(),
+        ResponseCase::DuplicateAcceptSame => format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        ),
+        ResponseCase::ConflictingAccept => format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Accept: wrong\r\n\r\n"
+        ),
         ResponseCase::MissingSubprotocol => format!(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
         ),
@@ -759,6 +769,44 @@ async fn test_connection_header_rejects_invalid_or_missing_upgrade_token() {
         assert_eq!(error.kind(), WsErrorKind::Handshake);
         assert_eq!(error.handshake_failure(), Some(WsHandshakeFailure::Connection));
     }
+}
+
+#[tokio::test]
+async fn test_accept_header_requires_exactly_one_matching_value() {
+    for case in [
+        ResponseCase::MissingAccept,
+        ResponseCase::BadAccept,
+        ResponseCase::DuplicateAcceptSame,
+        ResponseCase::ConflictingAccept,
+    ] {
+        let address = serve_raw_response(case).await;
+        let error = expect_error(
+            timeout(
+                TEST_TIMEOUT,
+                WsClient::builder()
+                    .build()
+                    .unwrap()
+                    .connect(&format!("ws://{address}/")),
+            )
+            .await
+            .expect("invalid Accept response should finish before timeout"),
+        );
+        assert_eq!(error.kind(), WsErrorKind::Handshake, "case: {case:?}");
+        assert_eq!(error.handshake_failure(), Some(WsHandshakeFailure::Accept), "case: {case:?}");
+    }
+
+    let address = serve_raw_response(ResponseCase::ValidNoExtensions).await;
+    let session = timeout(
+        TEST_TIMEOUT,
+        WsClient::builder()
+            .build()
+            .unwrap()
+            .connect(&format!("ws://{address}/")),
+    )
+    .await
+    .expect("single matching Accept response should finish")
+    .expect("single matching Accept value should be accepted");
+    assert_eq!(session.response_status_code(), 101);
 }
 
 #[tokio::test]
