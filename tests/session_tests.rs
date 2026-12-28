@@ -1454,6 +1454,7 @@ async fn test_peer_close_1014_is_echoed_and_preserved_in_public_termination() {
 async fn test_local_close_then_peer_1014_is_preserved_in_public_termination() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
     let address = listener.local_addr().expect("listener address");
+    let (release_peer_tx, release_peer_rx) = oneshot::channel();
     let peer = spawn(async move {
         let (socket, _) = listener.accept().await.expect("accept client");
         let websocket = accept_async(socket).await.expect("handshake");
@@ -1463,6 +1464,9 @@ async fn test_local_close_then_peer_1014_is_preserved_in_public_termination() {
             .write_all(&[0x88, 0x02, 0x03, 0xf6])
             .await
             .expect("peer sends 1014 only after reading client Close");
+        release_peer_rx
+            .await
+            .expect("test releases peer after observing client termination");
         client_close
     });
     let client = WsClient::builder().build().expect("valid client");
@@ -1476,6 +1480,9 @@ async fn test_local_close_then_peer_1014_is_preserved_in_public_termination() {
         .expect("close deadline")
         .expect("local close handshake succeeds");
     assert_eq!(session.termination(), Some(WsTermination::Closed { code: Some(1014) }));
+    release_peer_tx
+        .send(())
+        .expect("peer waits until the client termination is observed");
     assert_eq!(
         peer_join(peer).await,
         None,
