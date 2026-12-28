@@ -121,6 +121,8 @@ class RegistryResolutionTests(unittest.TestCase):
             with patch.object(probe.subprocess, "run", side_effect=fake_run):
                 self.assertEqual(probe.run(str(websocket), str(output), mode="baseline"), 0)
             manifest = (output / "Cargo.toml").read_text()
+            self.assertEqual((output / "consumer/rust-toolchain.toml").read_text(),
+                             probe.TOOLCHAIN_FILE.read_text())
             self.assertIn('tokio-tungstenite = { version = "=0.30.0",', manifest)
             self.assertIn('features = ["handshake"]', manifest)
             self.assertIn('tungstenite = "=0.30.0"', manifest)
@@ -192,21 +194,25 @@ class PatchedResolutionTests(unittest.TestCase):
                 "# pinned siblings\n../rs-config\thttps://example/config\tabc\n"
                 "../rs-value\thttps://example/value\tdef\n"
                 "../rs-datatype\thttps://example/datatype\tghi\n")
-            for directory, name in (("rs-config", "qubit-config"),
-                                    ("rs-value", "qubit-value"),
-                                    ("rs-datatype", "qubit-datatype")):
+            for directory, name in (("rs-config", "fixture-config"),
+                                    ("rs-value", "fixture-value"),
+                                    ("rs-datatype", "fixture-datatype")):
                 sibling = root.parent / directory
                 sibling.mkdir()
                 (sibling / "Cargo.toml").write_text(
                     f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
             generated = probe.local_dependency_patches(root)
-            self.assertIn('qubit-config = { path = ', generated)
-            self.assertIn('qubit-value = { path = ', generated)
-            self.assertIn('qubit-datatype = { path = ', generated)
+            self.assertIn('fixture-config = { path = ', generated)
+            self.assertIn('fixture-value = { path = ', generated)
+            self.assertIn('fixture-datatype = { path = ', generated)
             cargo_args = probe.local_dependency_config_args(root)
             self.assertEqual(len(cargo_args), 3)
             self.assertTrue(all(value.startswith("--config=patch.crates-io.")
                                 for value in cargo_args))
+            manifest = root.parent / "rs-config/Cargo.toml"
+            manifest.write_text(manifest.read_text().replace("fixture-config", "qubit-config"))
+            with self.assertRaisesRegex(probe.ProbeError, "qubit-config must resolve from crates.io"):
+                probe.local_dependency_patches(root)
 
     def patched_metadata(self, *, source: str | None =
                          f"git+{probe.PATCH_URL}?rev={probe.PATCH_REV}#{probe.PATCH_REV}",
@@ -274,11 +280,11 @@ class PatchedResolutionTests(unittest.TestCase):
             with patch.object(probe.subprocess, "run", side_effect=fake_run):
                 self.assertEqual(probe.run(str(websocket), str(output), mode="patched"), 0)
             manifest = (output / "Cargo.toml").read_text()
-            self.assertIn(f'qubit-websocket = {{ path = {json.dumps(str(websocket))}', manifest)
+            self.assertIn(f'qubit-websocket = {{ path = {json.dumps(str(websocket.resolve()))}', manifest)
             self.assertIn(f'rev = "{probe.PATCH_REV}"', manifest)
             evidence = json.loads((output / "consumer-registry.json").read_text())
-            self.assertEqual(evidence["manifest_path"], str(websocket / "Cargo.toml"))
-            self.assertEqual(evidence["test_source"]["path"], str(source_test))
+            self.assertEqual(evidence["manifest_path"], str((websocket / "Cargo.toml").resolve()))
+            self.assertEqual(evidence["test_source"]["path"], str(source_test.resolve()))
             self.assertFalse(Path(target_dirs[0]).is_relative_to(output))
 
     def test_unpacked_crate_uses_explicit_test_source_and_does_not_claim_parent_git_head(self) -> None:
@@ -313,7 +319,7 @@ class PatchedResolutionTests(unittest.TestCase):
             evidence = json.loads((output / "consumer-registry.json").read_text())
             self.assertIsNone(evidence["source"]["head"])
             self.assertEqual(evidence["test_sources"]["handshake_contract"]["path"],
-                             str(test_source.parent / "handshake_tests/handshake_contract.rs"))
+                             str((test_source.parent / "handshake_tests/handshake_contract.rs").resolve()))
             self.assertEqual(evidence["test_sources"]["handshake_contract"]["sha256"],
                              probe.hashlib.sha256(
                                  (test_source.parent / "handshake_tests/handshake_contract.rs").read_bytes()

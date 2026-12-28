@@ -28,7 +28,7 @@ Configuration support is optional. Enable it when the application wants to build
 ```toml
 [dependencies]
 qubit-websocket = { version = "0.4", features = ["config"] }
-qubit-config = "0.16"
+qubit-config = "0.16.2"
 ```
 
 See the [configuration section in the user guide](doc/user_guide.md#load-client-settings-from-config) for the supported keys and boundaries.
@@ -188,12 +188,10 @@ python3 scripts/check-consumer-registry.py --websocket "$PWD" --output /tmp/qubi
 python3 scripts/check-consumer-registry.py --websocket "$PWD" --output /tmp/qubit-websocket-consumer-baseline --mode baseline
 ```
 
-These checks require Python 3.11 or later and Cargo. Python scripts use only
-standard library modules. Config examples compile against a local `rs-config`
-checkout. Pass its directory with `--config-path`; without that option, the
-checker keeps its existing automatic search. This local-source check does not
-validate the registry installation combination, and its temporary consumer
-resolves other registry dependencies without the root `Cargo.lock`.
+Coverage uses `cargo-llvm-cov` 0.9.4, matching the shared CI workflow.
+The documentation checks require Python 3.11 or later and Cargo. The examples use
+this checkout of `qubit-websocket`. Config examples resolve `qubit-config` from
+crates.io using the version requirement in `Cargo.toml`.
 
 ## License
 

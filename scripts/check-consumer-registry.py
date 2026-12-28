@@ -14,6 +14,7 @@ import sys
 import tomllib
 
 BASELINE_VERSION = "0.30.0"
+TOOLCHAIN_FILE = Path(__file__).resolve().parents[1] / "rust-toolchain.toml"
 PATCH_URL = "https://github.com/qubit-ltd/tungstenite-rs"
 PATCH_REV = "b24a4442be0247a71fe9ee4e520eb483ac1b2873"
 
@@ -49,9 +50,11 @@ def local_dependency_patches(root: Path | None) -> str:
         package = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package", {}).get("name")
         if not package:
             raise ProbeError(f"missing package.name in pinned local dependency manifest: {manifest}")
+        if package.startswith("qubit-"):
+            raise ProbeError(f"{package} must resolve from crates.io, not from {manifest}")
         patches.append((package, checkout))
     if not patches:
-        raise ProbeError(f"no local dependency pins found in {pins}")
+        return ""
     return "[patch.crates-io]\n" + "".join(
         f'{name} = {{ path = {json.dumps(str(path))} }}\n' for name, path in patches)
 
@@ -60,7 +63,7 @@ def local_dependency_config_args(root: Path) -> list[str]:
     """Return Cargo --config arguments for pinned sibling crates."""
     patches = tomllib.loads(local_dependency_patches(root))
     return [f"--config=patch.crates-io.{name}.path={json.dumps(value['path'])}"
-            for name, value in patches["patch"]["crates-io"].items()]
+            for name, value in patches.get("patch", {}).get("crates-io", {}).items()]
 
 
 def direct_package(metadata: dict, package_id: str, dependency: str) -> dict:
@@ -163,6 +166,7 @@ def run(websocket_arg: str, output_arg: str, *, mode: str,
     source_contract = source_test.parent / "handshake_tests/handshake_contract.rs"
     if not source_contract.is_file():
         raise ProbeError(f"shared handshake contract does not exist: {source_contract}")
+    shutil.copyfile(TOOLCHAIN_FILE, workspace / "rust-toolchain.toml")
 
     tokio_tungstenite_version = (f"={BASELINE_VERSION}" if mode == "baseline" else "^0.30")
     backend_constraints = (

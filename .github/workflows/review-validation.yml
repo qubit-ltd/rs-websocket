@@ -13,10 +13,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Prepare local path dependencies
-        run: bash .infra/lib/prepare-review-dependencies.sh
-      - name: Verify pinned local path dependencies
-        run: bash .infra/lib/prepare-review-dependencies.sh --check-locked
       - uses: dtolnay/rust-toolchain@1.100.1
       - name: Test validation scripts
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'
@@ -26,7 +22,6 @@ jobs:
           set -euo pipefail
           python3 scripts/check-consumer-registry.py \
             --websocket "$GITHUB_WORKSPACE" \
-            --local-dependencies-root "$GITHUB_WORKSPACE" \
             --output "$RUNNER_TEMP/consumer-source-patched" \
             --mode patched
           python3 scripts/check-consumer-registry.py \
@@ -40,15 +35,12 @@ jobs:
           package_check_root=$(mktemp -d)
           trap 'rm -rf -- "$package_check_root"' EXIT
           package_stem=$(python3 -c 'import pathlib,tomllib; p=tomllib.loads(pathlib.Path("Cargo.toml").read_text())["package"]; print(p["name"] + "-" + p["version"])')
-          mapfile -t cargo_local_patches < <(python3 scripts/write-local-cargo-config.py \
-            --project-root "$GITHUB_WORKSPACE")
-          cargo "${cargo_local_patches[@]}" package --locked --allow-dirty --target-dir "$package_check_root/target"
+          cargo package --locked --allow-dirty --target-dir "$package_check_root/target"
           mkdir "$package_check_root/unpacked"
           tar -xzf "$package_check_root/target/package/$package_stem.crate" -C "$package_check_root/unpacked"
           python3 scripts/check-package-docs.py --root "$package_check_root/unpacked/$package_stem"
           python3 scripts/check-consumer-registry.py \
             --websocket "$package_check_root/unpacked/$package_stem" \
-            --local-dependencies-root "$GITHUB_WORKSPACE" \
             --test-source "$GITHUB_WORKSPACE/tests/fixtures/consumer/tests/handshake_tests.rs" \
             --output "$RUNNER_TEMP/consumer-package-patched" \
             --mode patched
@@ -66,7 +58,7 @@ jobs:
       - name: Compile default examples
         run: python3 scripts/check-doc-examples.py --mode default --output "$RUNNER_TEMP/doc-examples"
       - name: Compile config examples
-        run: python3 scripts/check-doc-examples.py --mode config --config-path "$GITHUB_WORKSPACE/../rs-config" --output "$RUNNER_TEMP/doc-examples"
+        run: python3 scripts/check-doc-examples.py --mode config --output "$RUNNER_TEMP/doc-examples"
       - name: Upload generated example sources and mappings
         if: always()
         uses: actions/upload-artifact@v4

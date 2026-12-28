@@ -28,7 +28,7 @@ tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "sync"] }
 ```toml
 [dependencies]
 qubit-websocket = { version = "0.4", features = ["config"] }
-qubit-config = "0.16"
+qubit-config = "0.16.2"
 ```
 
 `config` feature 使用 `qubit-config` 0.16 提供的公共 `Config` 和 `ConfigError` 类型。从 0.2 迁移时，请更新直接依赖及这些类型的导入；`WsClientBuilder::from_config` 的调用形式和配置键保持不变。
@@ -186,10 +186,10 @@ python3 scripts/check-consumer-registry.py --websocket "$PWD" --output /tmp/qubi
 python3 scripts/check-consumer-registry.py --websocket "$PWD" --output /tmp/qubit-websocket-consumer-baseline --mode baseline
 ```
 
-这些检查需要 Python 3.11 或更新版本和 Cargo；Python 脚本只使用标准库。config 示例
-使用本地 `rs-config` checkout 编译。通过 `--config-path` 指定其目录；省略该参数时，
-检查器仍按原有顺序自动搜索。本地源码检查不验证 registry 安装组合；临时消费者解析
-其他 registry 依赖时也不使用根项目的 `Cargo.lock`。
+覆盖率检查使用与共享 CI 工作流一致的 `cargo-llvm-cov` 0.9.4。
+文档检查需要 Python 3.11 或更新版本和 Cargo。示例使用当前检出的
+`qubit-websocket`，config 示例按 `Cargo.toml` 的版本要求从 crates.io
+解析 `qubit-config`。
 
 ## 许可证
 

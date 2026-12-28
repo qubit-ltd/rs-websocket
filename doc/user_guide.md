@@ -173,7 +173,7 @@ The optional `config` feature lets the application create a builder from a `qubi
 ```toml
 [dependencies]
 qubit-websocket = { version = "0.4", features = ["config"] }
-qubit-config = "0.16"
+qubit-config = "0.16.2"
 ```
 
 The `Config` and `ConfigError` types come from `qubit-config` 0.16. When migrating from 0.2, update the direct dependency and imports of these types; the `from_config` call form and supported configuration keys remain the same.
@@ -472,24 +472,14 @@ Never log bearer tokens or assume queue admission is a business acknowledgement.
 
 ## Verification
 
-Compile the Rust snippets directly from the bilingual README and this guide.
-The checks require Python 3.11 or later and Cargo; config mode also needs Git
-when identifying a Git checkout. Python scripts use only the standard library.
+Compile the Rust snippets from the bilingual README and this guide with Python 3.11 or later and Cargo.
 
 ```bash
 python3 scripts/check-doc-examples.py --mode default
-python3 scripts/check-doc-examples.py --mode config --config-path /absolute/path/to/rs-config
+python3 scripts/check-doc-examples.py --mode config
 ```
 
-Config mode compiles against a local `rs-config` source checkout. Prepare that
-checkout, then pass its directory explicitly as shown; the checker validates
-that its manifest package is named `qubit-config`, reports its version and Git
-identity, and uses the same source for every config example group. An explicit
-invalid path fails without falling back to discovery. If the option is omitted,
-the existing automatic search remains available. CI pins the source checkout to
-commit `3be1edcd6104a53ff593f532642520cf3c0990fb`. This local-source check does
-not prove the registry installation combination; the temporary consumer
-resolves other registry dependencies without the root `Cargo.lock`.
+The checks use this checkout of `qubit-websocket`. Config mode resolves `qubit-config` from crates.io using the version requirement in `Cargo.toml`.
 
 ## Further reading
 

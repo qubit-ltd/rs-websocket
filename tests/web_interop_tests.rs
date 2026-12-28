@@ -13,123 +13,119 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
+use axum::extract::ws::CloseFrame;
+use axum::extract::ws::Message;
+use axum::extract::ws::WebSocket;
 use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::ws::close_code;
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
+use axum::http::header::ORIGIN;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::get;
-use qubit_web::options::ServerOptions;
-use qubit_web::server::ServerContext;
-use qubit_web::server::WebServer;
-use qubit_web::ws::WsSession;
-use qubit_web::ws::WsUpgradePolicy;
+use futures_util::SinkExt;
 use qubit_websocket::WsClient;
 use qubit_websocket::WsErrorKind;
 use qubit_websocket::WsMessage;
 use qubit_websocket::WsTermination;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tokio::time::timeout;
 
 const TOKEN: &str = "integration-test-secret";
-const ORIGIN: &str = "https://client.example";
+const ALLOWED_ORIGIN: &str = "https://client.example";
 
-#[derive(Clone)]
-struct AppState {
-    context: ServerContext,
-    policy: WsUpgradePolicy,
-}
-
-async fn websocket(State(state): State<AppState>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    if !authorized(&headers) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-
-    state.policy.on_upgrade(
-        upgrade.protocols(["echo.v1"]),
-        &headers,
-        state.context,
-        |mut session: WsSession| async move {
-            while let Some(Ok(message)) = session.recv().await {
-                if session.try_send(message).is_err() {
-                    break;
-                }
-            }
-        },
-    )
-}
-
-async fn server_close_websocket(
-    State(state): State<AppState>,
+async fn websocket(
+    State(mut shutdown): State<watch::Receiver<bool>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    if !authorized(&headers) {
+    if headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok()) != Some("Bearer integration-test-secret") {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-
-    state.policy.on_upgrade(
-        upgrade.protocols(["echo.v1"]),
-        &headers,
-        state.context,
-        |mut session: WsSession| async move {
-            session.close().await;
-        },
-    )
-}
-
-async fn oversized_websocket(State(state): State<AppState>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    if !authorized(&headers) {
-        return StatusCode::UNAUTHORIZED.into_response();
+    if headers.get(ORIGIN).and_then(|value| value.to_str().ok()) != Some(ALLOWED_ORIGIN) {
+        return StatusCode::FORBIDDEN.into_response();
     }
 
-    state
-        .policy
-        .clone()
-        .max_frame_bytes(16)
-        .max_message_bytes(32)
-        .on_upgrade(
-            upgrade.protocols(["echo.v1"]),
-            &headers,
-            state.context,
-            |mut session: WsSession| async move {
-                let _ = session.recv().await;
-            },
-        )
+    upgrade.protocols(["echo.v1"]).on_upgrade(move |mut socket| async move {
+        loop {
+            tokio::select! {
+                () = wait_for_shutdown(&mut shutdown) => {
+                    close_socket(socket, close_code::AWAY).await;
+                    return;
+                }
+                message = socket.recv() => match message {
+                    Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => {
+                        socket.send(message).await.expect("send echo");
+                    }
+                    Some(Ok(Message::Close(_))) => {
+                        socket.flush().await.expect("flush automatic close reply");
+                        return;
+                    }
+                    Some(Ok(_)) => {}
+                    _ => return,
+                }
+            }
+        }
+    })
 }
 
-fn authorized(headers: &HeaderMap) -> bool {
-    headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok()) == Some("Bearer integration-test-secret")
+async fn server_close_websocket(upgrade: WebSocketUpgrade) -> Response {
+    upgrade
+        .protocols(["echo.v1"])
+        .on_upgrade(|socket| close_socket(socket, close_code::NORMAL))
 }
 
-async fn start_server() -> (String, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
-    let server = WebServer::bind_http(ServerOptions::new(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)))
+async fn oversized_websocket(upgrade: WebSocketUpgrade) -> Response {
+    upgrade
+        .protocols(["echo.v1"])
+        .max_frame_size(16)
+        .max_message_size(32)
+        .on_upgrade(|mut socket| async move {
+            socket
+                .recv()
+                .await
+                .expect("receive oversized message")
+                .expect_err("reject oversized message");
+            close_socket(socket, close_code::SIZE).await;
+        })
+}
+
+async fn close_socket(mut socket: WebSocket, code: u16) {
+    socket
+        .send(Message::Close(Some(CloseFrame {
+            code,
+            reason: "".into(),
+        })))
+        .await
+        .expect("send peer close");
+    let _ = timeout(Duration::from_secs(2), socket.recv()).await;
+}
+
+async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
+    let _ = shutdown.wait_for(|stopping| *stopping).await;
+}
+
+async fn start_server() -> (String, watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
         .await
         .expect("loopback server should bind");
-    let address = server.local_addr();
-    let state = AppState {
-        context: server.context(),
-        policy: WsUpgradePolicy::new().allowed_origins([ORIGIN]),
-    };
+    let address = listener.local_addr().expect("loopback server address");
+    let (shutdown, mut stopping) = watch::channel(false);
     let app = Router::new()
         .route("/ws", get(websocket))
         .route("/server-close", get(server_close_websocket))
         .route("/oversized", get(oversized_websocket))
-        .with_state(state);
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        .with_state(stopping.clone());
     let task = tokio::spawn(async move {
-        let report = server
-            .serve(app, async move {
-                let _ = shutdown_rx.await;
-            })
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move { wait_for_shutdown(&mut stopping).await })
             .await
             .expect("loopback server should shut down cleanly");
-        assert!(report.graceful);
-        assert_eq!(report.unfinished_managed_sessions, 0);
     });
-    (format!("ws://{address}/ws"), shutdown_tx, task)
+    (format!("ws://{address}/ws"), shutdown, task)
 }
 
 fn client() -> WsClient {
@@ -143,15 +139,18 @@ fn client() -> WsClient {
 fn headers(token: &str, origin: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
-    headers.insert("origin", origin.parse().unwrap());
+    headers.insert(ORIGIN, origin.parse().unwrap());
     headers
 }
 
 #[tokio::test]
-async fn test_qubit_web_server_interoperates_for_policy_messages_close_and_shutdown() {
+async fn test_client_observes_handshake_policy_echo_and_clean_close() {
     let (url, shutdown, server_task) = start_server().await;
 
-    let unauthorized = match client().connect_with(&url, headers("wrong-secret", ORIGIN)).await {
+    let unauthorized = match client()
+        .connect_with(&url, headers("wrong-secret", ALLOWED_ORIGIN))
+        .await
+    {
         Ok(_) => panic!("the server should reject an invalid bearer token"),
         Err(error) => error,
     };
@@ -167,7 +166,7 @@ async fn test_qubit_web_server_interoperates_for_policy_messages_close_and_shutd
     assert_eq!(forbidden_origin.status_code(), Some(403));
 
     let mut session = client()
-        .connect_with(&url, headers(TOKEN, ORIGIN))
+        .connect_with(&url, headers(TOKEN, ALLOWED_ORIGIN))
         .await
         .expect("the allowed origin and bearer token should connect");
     assert_eq!(session.response_status_code(), 101);
@@ -199,10 +198,10 @@ async fn test_qubit_web_server_interoperates_for_policy_messages_close_and_shutd
     );
 
     session.close().await.expect("client close handshake should complete");
-    let _ = shutdown.send(());
+    shutdown.send(true).expect("signal server shutdown");
     timeout(Duration::from_secs(3), server_task)
         .await
-        .expect("qubit-web server shutdown should be bounded")
+        .expect("server shutdown should be bounded")
         .expect("server task should join");
 }
 
@@ -217,7 +216,7 @@ async fn test_connection_errors_do_not_leak_the_bearer_secret() {
         drop(socket);
     });
     let error = match client()
-        .connect_with(&format!("ws://{address}/ws"), headers(TOKEN, ORIGIN))
+        .connect_with(&format!("ws://{address}/ws"), headers(TOKEN, ALLOWED_ORIGIN))
         .await
     {
         Ok(_) => panic!("the peer should interrupt the opening handshake"),
@@ -234,7 +233,7 @@ async fn test_server_initiated_close_is_observable_as_closed() {
     let (base_url, shutdown, server_task) = start_server().await;
     let url = base_url.replace("/ws", "/server-close");
     let mut session = client()
-        .connect_with(&url, headers(TOKEN, ORIGIN))
+        .connect_with(&url, headers(TOKEN, ALLOWED_ORIGIN))
         .await
         .expect("server close route should connect");
 
@@ -247,7 +246,7 @@ async fn test_server_initiated_close_is_observable_as_closed() {
     );
     assert!(matches!(session.termination(), Some(WsTermination::Closed { .. })));
 
-    let _ = shutdown.send(());
+    shutdown.send(true).expect("signal server shutdown");
     timeout(Duration::from_secs(3), server_task)
         .await
         .expect("server shutdown should be bounded")
@@ -259,7 +258,7 @@ async fn test_server_enforces_small_message_limits_and_terminates_the_client() {
     let (base_url, shutdown, server_task) = start_server().await;
     let url = base_url.replace("/ws", "/oversized");
     let mut session = client()
-        .connect_with(&url, headers(TOKEN, ORIGIN))
+        .connect_with(&url, headers(TOKEN, ALLOWED_ORIGIN))
         .await
         .expect("limited route handshake should succeed");
     session
@@ -291,7 +290,7 @@ async fn test_server_enforces_small_message_limits_and_terminates_the_client() {
         None => assert_eq!(session.termination(), Some(WsTermination::Closed { code: Some(1009) })),
     }
 
-    let _ = shutdown.send(());
+    shutdown.send(true).expect("signal server shutdown");
     timeout(Duration::from_secs(3), server_task)
         .await
         .expect("server shutdown should be bounded")
@@ -302,11 +301,11 @@ async fn test_server_enforces_small_message_limits_and_terminates_the_client() {
 async fn test_server_shutdown_terminates_an_active_client_session() {
     let (url, shutdown, server_task) = start_server().await;
     let mut session = client()
-        .connect_with(&url, headers(TOKEN, ORIGIN))
+        .connect_with(&url, headers(TOKEN, ALLOWED_ORIGIN))
         .await
         .expect("active session should connect before server shutdown");
 
-    let _ = shutdown.send(());
+    shutdown.send(true).expect("signal server shutdown");
     assert!(
         timeout(Duration::from_secs(2), session.receive())
             .await
@@ -317,6 +316,6 @@ async fn test_server_shutdown_terminates_an_active_client_session() {
     assert!(matches!(session.termination(), Some(WsTermination::Closed { .. })));
     timeout(Duration::from_secs(3), server_task)
         .await
-        .expect("qubit-web should finish stopping within its deadline")
+        .expect("server shutdown should be bounded")
         .expect("server task should join");
 }

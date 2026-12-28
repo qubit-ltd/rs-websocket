@@ -67,7 +67,5 @@ rcgen = "^0.13"
 tokio-rustls = "^0.26"
 rustls = { version = "^0.23", features = ["ring"] }
 
-qubit-web = { default-features = false, features = ["ws"], version = "^0.4", path = "../rs-web" }
-
 [patch.crates-io]
 tungstenite = { path = "vendor/tungstenite" }

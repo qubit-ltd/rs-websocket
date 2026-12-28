@@ -18,9 +18,5 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.100.1
-      - name: Prepare local path dependencies
-        run: bash .infra/lib/prepare-review-dependencies.sh
-      - name: Verify pinned local path dependencies
-        run: bash .infra/lib/prepare-review-dependencies.sh --check-locked
       - name: Verify release package archive
         run: ./.infra/bin/infra-tool.sh rs-infra-verify --project "$GITHUB_WORKSPACE" run --suite package
