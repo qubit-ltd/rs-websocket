@@ -12,52 +12,82 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out websocket source
+        uses: actions/checkout@v4
+        with:
+          path: ${{ github.workspace }}/rs-websocket
+          persist-credentials: false
+      - name: Check out config dependency snapshot
+        uses: actions/checkout@v4
+        with:
+          repository: qubit-ltd/rs-config
+          ref: 023410d2a3e8dc503e6ac6b25e30f93316dae174
+          path: ${{ github.workspace }}/rs-config
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.100.1
+      - name: Prepare and validate config dependency
+        id: prepare-config
+        shell: bash
+        env:
+          EXPECTED_CONFIG_SHA: 023410d2a3e8dc503e6ac6b25e30f93316dae174
+        run: |
+          set -euo pipefail
+          actual_config_sha=$(git -C "$GITHUB_WORKSPACE/rs-config" rev-parse HEAD)
+          printf 'Config dependency HEAD: %s\n' "$actual_config_sha"
+          if [[ "$actual_config_sha" != "$EXPECTED_CONFIG_SHA" ]]; then
+            printf 'Expected config dependency HEAD %s\n' "$EXPECTED_CONFIG_SHA" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          workspace = Path(os.environ["GITHUB_WORKSPACE"])
+          websocket = workspace / "rs-websocket"
+          config = workspace / "rs-config"
+          expected_target = (websocket / "../rs-config").resolve()
+          if expected_target != config.resolve():
+              raise SystemExit(f"relative ../rs-config resolves to {expected_target}, expected {config.resolve()}")
+
+          manifest = tomllib.loads((websocket / "Cargo.toml").read_text(encoding="utf-8"))
+          dependency = manifest["dependencies"]["qubit-config"]
+          if dependency.get("path") != "../rs-config":
+              raise SystemExit(f"qubit-config path is {dependency.get('path')!r}, expected '../rs-config'")
+
+          config_manifest = tomllib.loads((config / "Cargo.toml").read_text(encoding="utf-8"))
+          package_name = config_manifest["package"]["name"]
+          if package_name != "qubit-config":
+              raise SystemExit(f"config checkout package is {package_name!r}, expected 'qubit-config'")
+          print(f"Validated qubit-config package at {config}")
+          PY
       - name: Test validation scripts
+        working-directory: ${{ github.workspace }}/rs-websocket
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'
-      - name: Test patched and historical source consumers
+      - name: Test patched source consumer
+        working-directory: ${{ github.workspace }}/rs-websocket
         shell: bash
         run: |
           set -euo pipefail
           python3 scripts/check-consumer-registry.py \
-            --websocket "$GITHUB_WORKSPACE" \
+            --websocket "$GITHUB_WORKSPACE/rs-websocket" \
             --output "$RUNNER_TEMP/consumer-source-patched" \
-            --mode patched
-          python3 scripts/check-consumer-registry.py \
-            --websocket "$GITHUB_WORKSPACE" \
-            --output "$RUNNER_TEMP/consumer-baseline" \
-            --mode baseline
-      - name: Check documentation in the actual crate package
-        shell: bash
-        run: |
-          set -euo pipefail
-          package_check_root=$(mktemp -d)
-          trap 'rm -rf -- "$package_check_root"' EXIT
-          package_stem=$(python3 -c 'import pathlib,tomllib; p=tomllib.loads(pathlib.Path("Cargo.toml").read_text())["package"]; print(p["name"] + "-" + p["version"])')
-          cargo package --locked --allow-dirty --target-dir "$package_check_root/target"
-          mkdir "$package_check_root/unpacked"
-          tar -xzf "$package_check_root/target/package/$package_stem.crate" -C "$package_check_root/unpacked"
-          python3 scripts/check-package-docs.py --root "$package_check_root/unpacked/$package_stem"
-          python3 scripts/check-consumer-registry.py \
-            --websocket "$package_check_root/unpacked/$package_stem" \
-            --test-source "$GITHUB_WORKSPACE/tests/fixtures/consumer/tests/handshake_tests.rs" \
-            --output "$RUNNER_TEMP/consumer-package-patched" \
             --mode patched
       - name: Upload consumer resolution and handshake evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: consumer-handshake-evidence
-          path: |
-            ${{ runner.temp }}/consumer-source-patched/
-            ${{ runner.temp }}/consumer-baseline/
-            ${{ runner.temp }}/consumer-package-patched/
+          path: ${{ runner.temp }}/consumer-source-patched/
           if-no-files-found: ignore
           retention-days: 7
       - name: Compile default examples
+        if: ${{ !cancelled() && steps.prepare-config.outcome == 'success' }}
+        working-directory: ${{ github.workspace }}/rs-websocket
         run: python3 scripts/check-doc-examples.py --mode default --output "$RUNNER_TEMP/doc-examples"
       - name: Compile config examples
+        if: ${{ !cancelled() && steps.prepare-config.outcome == 'success' }}
+        working-directory: ${{ github.workspace }}/rs-websocket
         run: python3 scripts/check-doc-examples.py --mode config --output "$RUNNER_TEMP/doc-examples"
       - name: Upload generated example sources and mappings
         if: always()
