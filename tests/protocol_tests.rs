@@ -416,12 +416,13 @@ async fn run_local_control_flood(secure: bool) {
                 }
                 _ => {}
             }
-            if matching_pong.is_some() && saw_business {
-                if let Some(sender) = ready_to_close.take() {
-                    sender
-                        .send(())
-                        .expect("client must await matching Pong and business events before Close");
-                }
+            if matching_pong.is_some()
+                && saw_business
+                && let Some(sender) = ready_to_close.take()
+            {
+                sender
+                    .send(())
+                    .expect("client must await matching Pong and business events before Close");
             }
         }
         (matching_pong, frame_order)
@@ -481,8 +482,14 @@ async fn run_local_control_flood(secure: bool) {
         frame_order[..2].contains(&"business frame received"),
         "{scheme} peer must observe business before local Close: {frame_order:?}"
     );
-    assert_eq!(frame_order[2], "legal Close received", "{scheme} peer frame stages: {frame_order:?}");
-    assert_eq!(frame_order[3], "Close response flushed", "{scheme} peer frame stages: {frame_order:?}");
+    assert_eq!(
+        frame_order[2], "legal Close received",
+        "{scheme} peer frame stages: {frame_order:?}"
+    );
+    assert_eq!(
+        frame_order[3], "Close response flushed",
+        "{scheme} peer frame stages: {frame_order:?}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

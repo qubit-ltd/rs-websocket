@@ -187,7 +187,8 @@ impl WsError {
     ///
     /// `Some(failure)` contains the recognized reason; `None` means no
     /// handshake-specific reason was recorded. HTTP/1.1 401 records
-    /// `Some(Status(401))`; HTTP/1.0 401 and ordinary network I/O record `None`.
+    /// `Some(Status(401))`; HTTP/1.0 401 and ordinary network I/O record
+    /// `None`.
     #[inline]
     pub fn handshake_failure(&self) -> Option<WsHandshakeFailure> {
         self.handshake_failure

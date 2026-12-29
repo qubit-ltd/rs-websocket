@@ -515,7 +515,10 @@ async fn test_blocked_enqueue_dispatches_peer_close_before_control_budget_yield(
             );
         }
         assert_eq!(
-            inbound.try_pop().expect("the accepted message remains queued").into_item(),
+            inbound
+                .try_pop()
+                .expect("the accepted message remains queued")
+                .into_item(),
             WsMessage::Text("accepted".into())
         );
         assert_eq!(inbound.usage(), (0, 0));
@@ -532,13 +535,7 @@ async fn test_peer_close_reply_is_sent_before_duplex_peer_eof() {
             received.extend_from_slice(&[0x8a, 0x00]);
         }
         received.extend_from_slice(&[0x88, 0x02, 0x03, 0xe8]);
-        let socket = WebSocketStream::from_partially_read(
-            client_io,
-            received,
-            Role::Client,
-            None,
-        )
-        .await;
+        let socket = WebSocketStream::from_partially_read(client_io, received, Role::Client, None).await;
         let (sink, stream) = socket.split();
         let mut peer = WebSocketStream::from_raw_socket(peer_io, Role::Server, None).await;
         let outbound = BoundedQueue::new(1, 16);
@@ -680,10 +677,7 @@ async fn test_blocked_reader_yield_does_not_write_business_after_peer_close_deco
         );
         if result_count == 64 {
             assert_eq!(
-                events
-                    .iter()
-                    .filter(|event| **event == "start_send")
-                    .count(),
+                events.iter().filter(|event| **event == "start_send").count(),
                 0,
                 "the old 64th-result yield would let the ready writer send after Close decode"
             );
