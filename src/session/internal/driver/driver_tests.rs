@@ -23,7 +23,9 @@ use futures_util::StreamExt;
 use qubit_atomic::Atomic;
 use tokio::sync::Notify;
 use tokio::sync::watch;
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::Role;
 
 use super::super::peer_status::PeerStatus;
 use super::BoundedQueue;
@@ -412,6 +414,296 @@ async fn test_reader_ignores_application_data_after_local_close_but_observes_pee
 
     assert!(matches!(result, ReadResult::Closed(None)));
     drop(close_tx);
+}
+
+#[tokio::test]
+async fn test_reader_dispatches_peer_close_before_control_budget_yield() {
+    for result_count in [63, 64, 65] {
+        let inbound = BoundedQueue::new(1, 8);
+        let (close_tx, close_rx) = watch::channel(None);
+        let (peer_closed, mut observed_peer) = watch::channel(PeerStatus::Open);
+        let mut frames = (0..result_count - 1)
+            .map(|_| Ok(Message::Pong(Vec::new().into())))
+            .collect::<Vec<_>>();
+        frames.push(Ok(Message::Close(Some(
+            tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
+                reason: String::new().into(),
+            },
+        ))));
+
+        let reader = read_loop(
+            futures_util::stream::iter(frames),
+            inbound,
+            close_rx,
+            close_tx.clone(),
+            peer_closed,
+            Arc::new(Notify::new()),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            CapacityLimits::default(),
+        );
+        tokio::pin!(reader);
+        let waker = futures_util::task::noop_waker();
+        let mut context = Context::from_waker(&waker);
+        let first_poll = reader.as_mut().poll(&mut context);
+        if result_count == 65 {
+            assert!(
+                matches!(first_poll, Poll::Pending),
+                "the reader yields after 64 nonterminal results before result 65"
+            );
+            assert!(matches!(
+                reader.as_mut().poll(&mut context),
+                Poll::Ready(ReadResult::Closed(Some(1000)))
+            ));
+        } else {
+            assert!(
+                matches!(first_poll, Poll::Ready(ReadResult::Closed(Some(1000)))),
+                "a Close at result 63 or 64 must be dispatched in the first poll"
+            );
+        }
+        assert_eq!(*observed_peer.borrow_and_update(), PeerStatus::Closed(Some(1000)));
+    }
+}
+
+#[tokio::test]
+async fn test_blocked_enqueue_dispatches_peer_close_before_control_budget_yield() {
+    for result_count in [63, 64, 65] {
+        let inbound = BoundedQueue::new(1, 16);
+        inbound
+            .try_push(WsMessage::Text("accepted".into()))
+            .expect("the inbound queue starts full");
+        let mut frames = (0..result_count - 1)
+            .map(|_| Ok(Message::Pong(Vec::new().into())))
+            .collect::<Vec<_>>();
+        frames.push(Ok(Message::Close(Some(
+            tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
+                reason: String::new().into(),
+            },
+        ))));
+        let mut stream = futures_util::stream::iter(frames);
+        let (close_tx, mut close) = watch::channel(None);
+        let ping = Notify::new();
+
+        let enqueue = enqueue_while_polling_control(
+            &mut stream,
+            inbound.clone(),
+            WsMessage::Text("waiting".into()),
+            &mut close,
+            &ping,
+            Duration::from_secs(1),
+            CapacityLimits::default(),
+        );
+        tokio::pin!(enqueue);
+        let waker = futures_util::task::noop_waker();
+        let mut context = Context::from_waker(&waker);
+        let first_poll = enqueue.as_mut().poll(&mut context);
+        if result_count == 65 {
+            assert!(
+                matches!(first_poll, Poll::Pending),
+                "blocked enqueue yields after 64 nonterminal results before result 65"
+            );
+            assert!(matches!(
+                enqueue.as_mut().poll(&mut context),
+                Poll::Ready(super::EnqueueResult::PeerClosed(Some(1000)))
+            ));
+        } else {
+            assert!(
+                matches!(first_poll, Poll::Ready(super::EnqueueResult::PeerClosed(Some(1000)))),
+                "a Close at result 63 or 64 must be dispatched in the first poll"
+            );
+        }
+        assert_eq!(
+            inbound.try_pop().expect("the accepted message remains queued").into_item(),
+            WsMessage::Text("accepted".into())
+        );
+        assert_eq!(inbound.usage(), (0, 0));
+        drop(close_tx);
+    }
+}
+
+#[tokio::test]
+async fn test_peer_close_reply_is_sent_before_duplex_peer_eof() {
+    for result_count in [63, 64, 65] {
+        let (client_io, peer_io) = tokio::io::duplex(4096);
+        let mut received = Vec::new();
+        for _ in 0..result_count - 1 {
+            received.extend_from_slice(&[0x8a, 0x00]);
+        }
+        received.extend_from_slice(&[0x88, 0x02, 0x03, 0xe8]);
+        let socket = WebSocketStream::from_partially_read(
+            client_io,
+            received,
+            Role::Client,
+            None,
+        )
+        .await;
+        let (sink, stream) = socket.split();
+        let mut peer = WebSocketStream::from_raw_socket(peer_io, Role::Server, None).await;
+        let outbound = BoundedQueue::new(1, 16);
+        outbound
+            .try_push(WsMessage::Text("queued business".into()))
+            .expect("the queued business message fits");
+        let terminal = Arc::new(Mutex::new(None));
+        let (close_tx, close) = watch::channel(None);
+        let driver = tokio::spawn(run_parts(
+            sink,
+            stream,
+            DriverContext {
+                inbound: BoundedQueue::new(1, 16),
+                outbound: outbound.clone(),
+                close,
+                close_tx,
+                terminal: terminal.clone(),
+                terminal_changed: Arc::new(Notify::new()),
+                limits: WsSessionLimits::default(),
+            },
+        ));
+
+        let mut business_before_close = 0;
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(1), peer.next())
+                .await
+                .expect("the peer Close reply arrives before peer EOF")
+                .expect("the peer remains open until the Close reply")
+                .expect("the Close reply is a valid WebSocket frame");
+            match frame {
+                Message::Text(text) => {
+                    assert_eq!(text, "queued business");
+                    business_before_close += 1;
+                }
+                Message::Close(Some(frame)) => {
+                    assert_eq!(u16::from(frame.code), 1000);
+                    break;
+                }
+                other => panic!("unexpected peer frame before Close reply: {other:?}"),
+            }
+        }
+        assert_eq!(
+            business_before_close,
+            if result_count == 65 { 1 } else { 0 },
+            "business may be written at the first normal yield before a result-65 Close"
+        );
+
+        drop(peer);
+        tokio::time::timeout(Duration::from_secs(1), driver)
+            .await
+            .expect("the driver completes after receiving the peer Close reply")
+            .expect("driver task succeeds");
+        assert_eq!(outbound.usage(), (0, 0));
+        assert_eq!(
+            *terminal.lock().expect("terminal mutex poisoned"),
+            Some(TerminalState::new(WsTermination::Closed { code: Some(1000) }))
+        );
+        assert_eq!(
+            outbound.try_push(WsMessage::Text("after close".into())),
+            Err(WsSendError::Closed)
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_blocked_reader_yield_does_not_write_business_after_peer_close_decode() {
+    for result_count in [63, 64, 65] {
+        let inbound = BoundedQueue::new(1, 16);
+        inbound
+            .try_push(WsMessage::Text("accepted".into()))
+            .expect("the inbound queue starts full");
+        let outbound = BoundedQueue::new(1, 16);
+        outbound
+            .try_push(WsMessage::Text("outbound".into()))
+            .expect("the queued business message fits");
+        let state = Arc::new(Mutex::new(SinkState {
+            ready: result_count != 65,
+            ..SinkState::default()
+        }));
+        let sink = ControlledSink {
+            state: state.clone(),
+            poll_ready_seen: Arc::new(Notify::new()),
+            close_seen: Arc::new(Notify::new()),
+            flush_seen: Arc::new(Notify::new()),
+        };
+        let mut frames = vec![Ok(Message::Text("waiting".into()))];
+        frames.extend((0..result_count - 1).map(|_| Ok(Message::Pong(Vec::new().into()))));
+        frames.push(Ok(Message::Close(Some(
+            tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
+                reason: String::new().into(),
+            },
+        ))));
+        let mut frames = frames.into_iter();
+        let decoded_state = state.clone();
+        let stream = futures_util::stream::poll_fn(move |_| {
+            let Some(frame) = frames.next() else {
+                return Poll::Pending;
+            };
+            if matches!(&frame, Ok(Message::Close(_))) {
+                let mut state = decoded_state.lock().expect("sink state poisoned");
+                state.events.push("close_decoded");
+                state.ready = true;
+            }
+            Poll::Ready(Some(frame))
+        });
+        let (close_tx, close) = watch::channel(None);
+        let driver = tokio::spawn(run_parts(
+            sink,
+            stream,
+            DriverContext {
+                inbound: inbound.clone(),
+                outbound,
+                close,
+                close_tx,
+                terminal: Arc::new(Mutex::new(None)),
+                terminal_changed: Arc::new(Notify::new()),
+                limits: WsSessionLimits::default(),
+            },
+        ));
+
+        tokio::time::timeout(Duration::from_secs(1), driver)
+            .await
+            .expect("the peer Close ends the blocked reader")
+            .expect("driver task succeeds");
+        let events = state.lock().expect("sink state poisoned").events.clone();
+        let close_decoded = events
+            .iter()
+            .position(|event| *event == "close_decoded")
+            .expect("the controlled stream records Close decoding");
+        assert_eq!(
+            events
+                .iter()
+                .skip(close_decoded + 1)
+                .filter(|event| **event == "start_send")
+                .count(),
+            0,
+            "the writer must not start an application send after Close decode"
+        );
+        if result_count == 64 {
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| **event == "start_send")
+                    .count(),
+                0,
+                "the old 64th-result yield would let the ready writer send after Close decode"
+            );
+        }
+        if result_count == 65 {
+            assert!(
+                events[..close_decoded].contains(&"poll_ready"),
+                "the writer must be polled while the outbound item is retained"
+            );
+            assert!(
+                !events[..close_decoded].contains(&"start_send"),
+                "the writer stays blocked until Close decode makes the sink writable"
+            );
+        }
+        assert_eq!(
+            inbound.try_pop().expect("accepted message remains queued").into_item(),
+            WsMessage::Text("accepted".into())
+        );
+        assert_eq!(inbound.usage(), (0, 0));
+    }
 }
 
 #[tokio::test]
