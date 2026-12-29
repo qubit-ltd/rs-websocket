@@ -25,18 +25,30 @@ tokio = { version = "1.53", features = ["macros", "net", "rt-multi-thread", "syn
 
 下面的入门流程要求 WS 或 WSS 服务端已经启动，并能识别示例中的订阅内容；本库不会启动服务端。
 
-配置适配是可选功能。应用需要从 `qubit-config` 构造 `Config` 时，可启用该 feature；`qubit-config` 也应由应用直接依赖：
+可选的 `config` feature 读取 `qubit_config::Config`。应用直接依赖与 `qubit-websocket` 解析到的 `qubit-config` 依赖必须具有相同的 Cargo package identity 和来源。使用同级 checkout 时采用以下布局：
+
+```text
+workspace/
+├── app/
+├── rs-websocket/
+└── rs-config/
+```
+
+从 `app/Cargo.toml` 使用以下配置：
 
 ```toml
 [dependencies]
-qubit-websocket = { version = "0.4", features = ["config"] }
-qubit-config = "^0.17"
+qubit-websocket = { path = "../rs-websocket", version = "^0.4", features = ["config"] }
+qubit-config = { path = "../rs-config", version = "^0.17", default-features = false }
+
+[patch.crates-io]
+tungstenite = { path = "../rs-websocket/vendor/tungstenite" }
 ```
 
 `config` feature 使用 `qubit-config` 0.17 提供的公共 `Config` 和 `ConfigError` 类型。从 0.2 迁移时，请更新直接依赖及这些类型的导入；`WsClientBuilder::from_config` 的调用形式和配置键保持不变。
 
 
-支持的键及适配边界见[用户指南中的配置章节](doc/user_guide.zh_CN.md#从配置读取客户端设置)。
+根清单中的 patch 用于选择 vendored 握手修复。使用已发布的 websocket package 时，应用和 websocket 依赖也必须从相同的已发布来源解析到相同的 `qubit-config` package identity。详见[中文配置指南](doc/user_guide.zh_CN.md#从配置读取客户端设置)、[English configuration guide](doc/user_guide.md#load-client-settings-from-config)和[消费者握手依赖兼容性](doc/user_guide.zh_CN.md#消费者握手依赖兼容性)。
 
 数值选项校验失败时，可通过 `WsError::config_failure()` 查看不包含配置值的 `WsConfigFailure`。适用范围及返回 `None` 的情况见[用户指南中的错误说明](doc/user_guide.zh_CN.md#错误与排障)。
 
@@ -131,7 +143,7 @@ async fn serve(
 
 `termination()` 返回 `Closed { code }` 表示 WebSocket 关闭协议已完成，`code` 保留对端提供的状态码，具体含义由应用按服务协议判断。例如 `1009` 表示对端以消息过大为由关闭连接，不代表订阅成功；`Error { kind }` 则表示关闭或其他终止过程发生故障。快速开始中的打印只用于诊断展示，不代表数据已持久化或业务已确认。
 
-释放 `WsSession` 会请求本地有界关闭，即使仍有克隆的 `WsSender`，它们也不能继续接纳消息；已入队但尚未写出的消息可能被丢弃。Drop 不会等待或报告对端关闭结果；需要检查结果时请显式调用并等待 `session.close().await`。升级期间发生的普通网络 I/O 故障归为 `WsErrorKind::Transport`；HTTP 拒绝或升级校验失败仍归为 `Handshake`。
+释放 `WsSession` 会请求本地有界关闭，即使仍有克隆的 `WsSender`，它们也不能继续接纳消息；已入队但尚未写出的消息可能被丢弃。Drop 不会等待或报告对端关闭结果；需要检查结果时请显式调用并等待 `session.close().await`。HTTP 升级期间的普通网络 I/O 故障归为 `WsErrorKind::Transport`。完整且有效的 HTTP/1.1 401 响应归为 `Handshake`，详情为 `Some(401)` 和 `Some(WsHandshakeFailure::Status(401))`；结构化升级校验和 HTTP 响应格式错误也可归为无状态详情的 `Handshake`。HTTP 版本错误（包括 HTTP/1.0 401）归为 `Protocol`，状态和握手原因均未记录。详见[错误指南](doc/user_guide.zh_CN.md#错误与排障)。
 
 `send()` 在消息无法入队时返回 `WsSendError`。如果应用需要保留被拒绝的消息，可使用 `try_send_recoverable()` 和 `send_recoverable()` 获取 `WsSendFailure`；[使用指南](doc/user_guide.zh_CN.md#取回出站队列拒绝的消息) 展示了遇到背压后等待一次的处理方式。`MessageTooLarge` 与 `Closed` 应按服务策略处理。队列接纳错误与会话终态 `WsError` 是不同边界；成功入队也不代表消息已送达或得到确认。
 

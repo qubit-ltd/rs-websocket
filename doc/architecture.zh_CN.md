@@ -34,7 +34,7 @@ IPv6 URL 字面量必须带方括号，例如 `ws://[::1]:8080/events`。握手�
 | `WsErrorKind::InboundBackpressure` | 已有一条消息等待入队时，又收到额外入站业务消息。 | 排查消费滞后，并由应用决定重连、重放或补偿。 |
 | `receive()` 或 `close()` 返回的 `WsError` | 会话级操作报告故障；终态接收错误只交付一次。 | 处理错误，并确认停机结果。 |
 
-`WsErrorKind::Transport` 覆盖连接建立、运行期传输 I/O，以及 HTTP 升级期间的普通网络 I/O；HTTP 拒绝或结构化升级校验失败归为 `WsErrorKind::Handshake`。只有完整解析出有效 HTTP/1.1 响应后才提供 HTTP 状态详情；响应解析错误和 HTTP 版本错误因此可能没有状态码或结构化握手详情。数值选项校验会给 `InvalidConfig` 附加不含配置值的 `WsConfigFailure`；手动构造的错误及 TLS provider 配置错误可能没有该原因。TLS 错误仍单独归类。驱动任务故障归为 `WsErrorKind::Internal`。发送队列接纳失败属于 `WsSendError`，不会仅因一次发送失败就变成会话终态错误。
+`WsErrorKind::Transport` 覆盖连接建立、运行期传输 I/O，以及 HTTP 升级期间的普通网络 I/O。完整且有效的 HTTP/1.1 非 101 响应（例如 401）映射为 `WsErrorKind::Handshake`、`Some(401)` 和 `Some(WsHandshakeFailure::Status(401))`；结构化 WebSocket 升级校验和 HTTP 响应格式错误也可映射为无状态码的 `Handshake`。HTTP 版本错误映射为 `Protocol`，状态和握手原因均未记录（包括 HTTP/1.0 401）。因此，只有完整解析出有效 HTTP/1.1 响应的对端 HTTP 拒绝才归为 `Handshake`。数值选项校验会给 `InvalidConfig` 附加不含配置值的 `WsConfigFailure`；手动构造的错误及 TLS provider 配置错误可能没有该原因。TLS 错误仍单独归类。驱动任务故障归为 `WsErrorKind::Internal`。发送队列接纳失败属于 `WsSendError`，不会仅因一次发送失败就变成会话终态错误。
 
 ## 依赖与消费者边界
 

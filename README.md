@@ -25,15 +25,27 @@ Some valid WebSocket handshake responses require a `tungstenite` fix that is not
 
 The quick start assumes a WS or WSS endpoint is already running and accepts the sample subscription. It does not start a server.
 
-Configuration support is optional. Enable it when the application wants to build a client from `qubit-config`; the application must also depend directly on `qubit-config` to create its `Config` value:
+The optional `config` feature reads `qubit_config::Config`. The application's direct dependency and the `qubit-config` dependency resolved by `qubit-websocket` must have the same Cargo package identity and source. With sibling checkouts, use this layout:
+
+```text
+workspace/
+├── app/
+├── rs-websocket/
+└── rs-config/
+```
+
+From `app/Cargo.toml`, use:
 
 ```toml
 [dependencies]
-qubit-websocket = { version = "0.4", features = ["config"] }
-qubit-config = "^0.17"
+qubit-websocket = { path = "../rs-websocket", version = "^0.4", features = ["config"] }
+qubit-config = { path = "../rs-config", version = "^0.17", default-features = false }
+
+[patch.crates-io]
+tungstenite = { path = "../rs-websocket/vendor/tungstenite" }
 ```
 
-See the [configuration section in the user guide](doc/user_guide.md#load-client-settings-from-config) for the supported keys and boundaries.
+The root patch selects the vendored handshake fix. With the published websocket package, both the application and websocket dependency must resolve `qubit-config` from the same published source and package identity. See the [English configuration guide](doc/user_guide.md#load-client-settings-from-config), [Chinese configuration guide](doc/user_guide.zh_CN.md#从配置读取客户端设置), and [consumer handshake compatibility](doc/user_guide.md#consumer-handshake-dependency-compatibility).
 
 Numeric option validation exposes a value-free `WsConfigFailure` through `WsError::config_failure()`; see the [error guide](doc/user_guide.md#errors-and-troubleshooting) for its scope and `None` cases.
 
@@ -133,7 +145,7 @@ The endpoint URL, subscription format, and meaning of received events belong to 
 
 `termination()` reports `Closed { code }` when the protocol close handshake completes. The code is the peer's original status code, and the application must interpret it according to its service protocol; for example, `1009` reports a message-too-large close and does not mean that a subscription succeeded. `Error { kind }` reports a failed close or another terminal failure. The printed output in this example is diagnostic only; it does not represent persistence or business acknowledgement.
 
-Dropping `WsSession` requests bounded local shutdown and closes both queues, even while cloned `WsSender`s remain alive; those senders then return `WsSendError::Closed`. Messages already queued but not written may be discarded. Drop does not let the caller observe peer confirmation or the close result, so explicitly await `close()` when shutdown outcome matters.
+Dropping `WsSession` requests bounded local shutdown and closes both queues, even while cloned `WsSender`s remain alive; those senders then return `WsSendError::Closed`. Messages already queued but not written may be discarded. Drop does not let the caller observe peer confirmation or the close result, so explicitly await `close()` when shutdown outcome matters. Ordinary network I/O during the HTTP upgrade is `Transport`. A complete valid HTTP/1.1 401 response is `Handshake` with `Some(401)` and `Some(WsHandshakeFailure::Status(401))`; structured upgrade validation and HTTP response-format errors can be `Handshake` without a status. HTTP version failures, including HTTP/1.0 401, are `Protocol` with no recorded status or handshake failure. See the [error guide](doc/user_guide.md#errors-and-troubleshooting).
 
 `send()` returns `WsSendError` when queue admission fails. For applications that need to retain a rejected message, `try_send_recoverable()` and `send_recoverable()` return `WsSendFailure`; the [user guide](doc/user_guide.md#recover-a-message-rejected-by-the-outbound-queue) shows how to wait once after backpressure. Handle `MessageTooLarge` and `Closed` according to service policy. Queue admission errors are separate from the session's terminal `WsError`; successful admission does not mean delivery or acknowledgement.
 
