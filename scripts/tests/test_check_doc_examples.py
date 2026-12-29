@@ -1,5 +1,7 @@
 import importlib.util
+import json
 import sys
+import tempfile
 import tomllib
 import unittest
 from types import SimpleNamespace
@@ -14,6 +16,27 @@ spec.loader.exec_module(module)
 
 
 class MarkdownExtractionTests(unittest.TestCase):
+    def test_resolves_relative_config_source_from_manifest_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest_dir = root / "consumer"
+            manifest_dir.mkdir()
+            manifest = manifest_dir / "Cargo.toml"
+            manifest.write_text('[dependencies]\nqubit-config = { version = "^0.17", path = "../rs-config", optional = true }\n')
+            dependency, source = module.config_dependency(manifest)
+            self.assertEqual(dependency["path"], str((root / "rs-config").resolve()))
+            self.assertEqual(source, str((root / "rs-config").resolve()))
+            self.assertEqual(dependency["version"], "^0.17")
+
+    def test_preserves_registry_declared_config_source(self):
+        with tempfile.TemporaryDirectory() as temp:
+            manifest = Path(temp) / "Cargo.toml"
+            manifest.write_text('[dependencies]\nqubit-config = { version = "^0.17", default-features = false, optional = true }\n')
+            dependency, source = module.config_dependency(manifest)
+            self.assertEqual(dependency["version"], "^0.17")
+            self.assertFalse(dependency["default-features"])
+            self.assertEqual(source, "crates.io")
+
     def test_extracts_only_marked_rust_blocks_with_unicode_line_numbers(self):
         markdown = "intro\n<!-- doc-example: id=one group=sample modes=default,config -->\n```rust,no_run\nfn 示例() {}\n```\n```python\nx = 1\n```\n"
         blocks = module.extract_blocks(markdown, "guide.md")
@@ -75,37 +98,56 @@ class MarkdownExtractionTests(unittest.TestCase):
         readme = module.extract_blocks("<!-- doc-example: id=r group=readme modes=default,config -->\n```rust,no_run\nfn readme_example() {}\n```", "README.md")
         private_ca = module.extract_blocks("<!-- doc-example: id=p group=guide_private_ca modes=default,config -->\n```rust,no_run\nfn private_ca_example() {}\n```", "doc/user_guide.md")
         config_example = module.extract_blocks("<!-- doc-example: id=c group=guide_config modes=config -->\n```rust,no_run\nfn config_example() {}\n```", "doc/user_guide.md")
-        documents = {"README.md": readme, "README.zh_CN.md": [], "doc/user_guide.md": private_ca + config_example, "doc/user_guide.zh_CN.md": []}
+        config_example_zh = module.extract_blocks("<!-- doc-example: id=c group=guide_config modes=config -->\n```rust,no_run\nfn config_example_zh() {}\n```", "doc/user_guide.zh_CN.md")
+        documents = {"README.md": readme, "README.zh_CN.md": [], "doc/user_guide.md": private_ca + config_example, "doc/user_guide.zh_CN.md": config_example_zh}
         manifest = {"groups": {"readme": {}, "guide_private_ca": {}, "guide_config": {"config": True}}}
 
-        def generated_manifests(mode):
-            captured = {}
-            def fake_cargo(command, **_kwargs):
-                manifest_path = Path(command[command.index("--manifest-path") + 1])
-                generated = tomllib.loads(manifest_path.read_text())
-                self.assertEqual(generated["workspace"], {"resolver": "3"})
-                dependencies = generated["dependencies"]
-                self.assertEqual(dependencies["qubit-websocket"]["path"], str(module.ROOT))
-                captured[generated["package"]["name"]] = dependencies
-                return SimpleNamespace(returncode=0, stdout="")
+        with tempfile.TemporaryDirectory() as output_dir:
+            def generated_manifests(mode):
+                captured = {}
 
-            with mock.patch.object(module.subprocess, "run", side_effect=fake_cargo):
-                self.assertEqual(module.compile_mode(documents, manifest, mode, None), 0)
-            return captured
+                def fake_cargo(command, **_kwargs):
+                    manifest_path = Path(command[command.index("--manifest-path") + 1])
+                    generated = tomllib.loads(manifest_path.read_text())
+                    self.assertEqual(generated["workspace"], {"resolver": "3"})
+                    dependencies = generated["dependencies"]
+                    self.assertEqual(dependencies["qubit-websocket"]["path"], str(module.ROOT))
+                    self.assertIn("tungstenite", generated["patch"]["crates-io"])
+                    self.assertEqual(
+                        generated["patch"]["crates-io"]["tungstenite"]["path"],
+                        str((module.ROOT / "vendor/tungstenite").resolve()),
+                    )
+                    self.assertEqual(
+                        (manifest_path.parent / "Cargo.lock").read_bytes(),
+                        (module.ROOT / "Cargo.lock").read_bytes(),
+                    )
+                    captured[generated["package"]["name"]] = dependencies
+                    return SimpleNamespace(returncode=0, stdout="")
 
-        default_manifests = generated_manifests("default")
-        self.assertEqual(len(default_manifests), 2)
-        self.assertTrue(all("features" not in deps["qubit-websocket"] for deps in default_manifests.values()))
+                with mock.patch.object(module.subprocess, "run", side_effect=fake_cargo):
+                    self.assertEqual(module.compile_mode(documents, manifest, mode, Path(output_dir)), 0)
+                return captured
 
-        config_manifests = generated_manifests("config")
-        self.assertEqual(len(config_manifests), 3)
-        self.assertTrue(all(deps["qubit-websocket"]["features"] == ["config"] for deps in config_manifests.values()))
-        for package, dependencies in config_manifests.items():
-            self.assertEqual("qubit-config" in dependencies, package == "doc-guide_config_en")
-        root_config = tomllib.loads((module.ROOT / "Cargo.toml").read_text())["dependencies"]["qubit-config"]
-        self.assertEqual(config_manifests["doc-guide_config_en"]["qubit-config"], {
-            "version": root_config["version"], "default-features": False,
-        })
+            default_manifests = generated_manifests("default")
+            self.assertEqual(len(default_manifests), 2)
+            self.assertTrue(all("features" not in deps["qubit-websocket"] for deps in default_manifests.values()))
+            self.assertTrue(all("qubit-config" not in deps for deps in default_manifests.values()))
+
+            config_manifests = generated_manifests("config")
+            self.assertEqual(len(config_manifests), 4)
+            self.assertTrue(all(deps["qubit-websocket"]["features"] == ["config"] for deps in config_manifests.values()))
+            for package, dependencies in config_manifests.items():
+                self.assertEqual("qubit-config" in dependencies, package in {"doc-guide_config_en", "doc-guide_config_zh"})
+            root_config = tomllib.loads((module.ROOT / "Cargo.toml").read_text())["dependencies"]["qubit-config"]
+            config_spec = config_manifests["doc-guide_config_en"]["qubit-config"]
+            self.assertEqual(config_spec["version"], root_config["version"])
+            self.assertEqual(config_spec["path"], str((module.ROOT / root_config["path"]).resolve()))
+            self.assertFalse(config_spec["default-features"])
+            for language in ("en", "zh"):
+                output_manifest = Path(output_dir) / "config" / f"guide_config_{language}" / "Cargo.toml"
+                self.assertTrue(output_manifest.exists())
+                mapping = json.loads(output_manifest.with_name("mapping.json").read_text())
+                self.assertEqual(mapping["config_source"], config_spec["path"])
 
     def test_checks_bilingual_id_sets(self):
         en = [module.Example("x", "g", ("default",), "a.md", 1, "fn main() {}", "rust")]

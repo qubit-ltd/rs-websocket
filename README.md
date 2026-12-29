@@ -16,10 +16,12 @@ Add the crate to a Rust 1.100.1+ application:
 ```toml
 [dependencies]
 qubit-websocket = "0.4"
-tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "sync"] }
+tokio = { version = "1.53", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 ```
 
 Some valid WebSocket handshake responses require a `tungstenite` fix that is not included automatically through this crate. Applications that need those responses must add a root-level Cargo patch; see [consumer handshake compatibility](doc/user_guide.md#consumer-handshake-dependency-compatibility).
+
+`connect()` and `connect_with()` need a Tokio runtime with I/O and time drivers enabled. If you build a runtime manually, `tokio::runtime::Builder::new_current_thread().enable_all().build()?` enables both. Calling either connect method without the required drivers can panic. An active `session.close()` also needs the caller's Tokio time driver and can panic if it is missing.
 
 The quick start assumes a WS or WSS endpoint is already running and accepts the sample subscription. It does not start a server.
 
@@ -190,8 +192,10 @@ python3 scripts/check-consumer-registry.py --websocket "$PWD" --output /tmp/qubi
 
 Coverage uses `cargo-llvm-cov` 0.9.4, matching the shared CI workflow.
 The documentation checks require Python 3.11 or later and Cargo. The examples use
-this checkout of `qubit-websocket`. Config examples resolve `qubit-config` from
-crates.io using the version requirement in `Cargo.toml`.
+this checkout of `qubit-websocket`. Config examples use the same `qubit-config`
+version and source declared in this checkout's `Cargo.toml`; relative paths are
+resolved from that manifest. Each generated example workspace inherits the
+crate patch and starts from this checkout's lockfile.
 
 ## License
 

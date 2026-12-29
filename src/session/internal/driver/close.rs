@@ -20,6 +20,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use super::super::capacity_limits::CapacityLimits;
 use super::super::close_action::CloseAction;
 use super::super::close_request::CloseRequest;
+use super::super::peer_status::PeerStatus;
 use super::super::session_failure::SessionFailure;
 use crate::error::WsErrorKind;
 
@@ -29,7 +30,9 @@ use crate::error::WsErrorKind;
 /// observed. `PeerWatchEnded` retains the flush-only path when the watch ends
 /// without a Close snapshot; this does not prove that a peer Close was
 /// observed. `Local` sends a Close frame and waits for peer confirmation
-/// within the deadline. `SlowConsumer` attempts a best-effort `1013` Close.
+/// within the deadline. `ReaderFailed` sends one bounded Close without
+/// awaiting an acknowledgement. `SlowConsumer` attempts a best-effort `1013`
+/// Close.
 ///
 /// `None` means this writer-side action did not report a failure; it does not
 /// by itself mean the whole close handshake succeeded. `Some(SessionFailure)`
@@ -53,7 +56,7 @@ pub(super) async fn finish_writer<S>(
     sink: &mut S,
     action: CloseAction,
     close: &mut watch::Receiver<Option<CloseRequest>>,
-    peer_closed: &mut watch::Receiver<Option<Option<u16>>>,
+    peer_closed: &mut watch::Receiver<PeerStatus>,
     timeout: Duration,
     capacity: CapacityLimits,
 ) -> Option<SessionFailure>
@@ -63,6 +66,13 @@ where
     match action {
         CloseAction::PeerClosed | CloseAction::PeerWatchEnded => timeout_flush(sink, timeout, capacity).await,
         CloseAction::Local => close_sink_and_wait(sink, close, peer_closed, timeout, capacity).await,
+        CloseAction::ReaderFailed => {
+            if matches!(*close.borrow(), Some(CloseRequest::ProtocolError)) {
+                timeout_flush(sink, timeout, capacity).await
+            } else {
+                timeout_close(sink, timeout, capacity).await
+            }
+        }
         CloseAction::ProtocolError => timeout_flush(sink, timeout, capacity).await,
         CloseAction::SlowConsumer => send_slow_consumer_close(sink, timeout, capacity).await,
     }
@@ -147,7 +157,7 @@ where
 pub(super) async fn close_sink_and_wait<S>(
     sink: &mut S,
     close: &mut watch::Receiver<Option<CloseRequest>>,
-    peer_closed: &mut watch::Receiver<Option<Option<u16>>>,
+    peer_closed: &mut watch::Receiver<PeerStatus>,
     timeout: Duration,
     capacity: CapacityLimits,
 ) -> Option<SessionFailure>
@@ -165,13 +175,16 @@ where
     }
 
     loop {
-        if peer_closed.borrow().is_some() {
+        if matches!(*peer_closed.borrow(), PeerStatus::Closed(_)) {
             return None;
         }
         tokio::select! {
             changed = peer_closed.changed() => {
                 if changed.is_err() {
                     return Some(WsErrorKind::Timeout.into());
+                }
+                if matches!(*peer_closed.borrow(), PeerStatus::Failed(_)) {
+                    return None;
                 }
             }
             changed = close.changed() => {
@@ -184,6 +197,29 @@ where
             }
             _ = tokio::time::sleep_until(deadline) => return Some(WsErrorKind::Timeout.into()),
         }
+    }
+}
+
+/// Sends one bounded Close without waiting for an acknowledgement the failed
+/// reader can no longer observe.
+///
+/// # Type Parameters
+///
+/// - `S`: Unpinned sink that accepts WebSocket messages.
+///
+/// # Parameters
+///
+/// - `sink`: WebSocket sink used to send and flush a Close frame.
+/// - `timeout`: Maximum time allowed for the Close operation.
+/// - `capacity`: Frame and message limits used to classify write errors.
+async fn timeout_close<S>(sink: &mut S, timeout: Duration, capacity: CapacityLimits) -> Option<SessionFailure>
+where
+    S: Sink<Message, Error = TungsteniteError> + Unpin,
+{
+    match tokio::time::timeout(timeout, sink.close()).await {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(SessionFailure::from_tungstenite(&error, capacity)),
+        Err(_) => Some(WsErrorKind::Timeout.into()),
     }
 }
 

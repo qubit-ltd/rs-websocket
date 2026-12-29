@@ -16,10 +16,12 @@
 ```toml
 [dependencies]
 qubit-websocket = "0.4"
-tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "sync"] }
+tokio = { version = "1.53", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 ```
 
 部分合法 WebSocket 握手响应需要 `tungstenite` 修复；仅依赖本 crate 不会自动获得该修复。需要这些响应的应用必须在 Cargo 根清单中添加 patch，详见[消费者握手依赖兼容性](doc/user_guide.zh_CN.md#消费者握手依赖兼容性)。
+
+`connect()` 和 `connect_with()` 需要同时启用 I/O 与时间驱动的 Tokio runtime。手动构建时，`tokio::runtime::Builder::new_current_thread().enable_all().build()?` 会启用二者。缺少所需驱动时调用任一连接方法可能 panic。正在执行的 `session.close()` 也需要调用方 runtime 的时间驱动；若未启用则可能 panic。
 
 下面的入门流程要求 WS 或 WSS 服务端已经启动，并能识别示例中的订阅内容；本库不会启动服务端。
 
@@ -188,8 +190,9 @@ python3 scripts/check-consumer-registry.py --websocket "$PWD" --output /tmp/qubi
 
 覆盖率检查使用与共享 CI 工作流一致的 `cargo-llvm-cov` 0.9.4。
 文档检查需要 Python 3.11 或更新版本和 Cargo。示例使用当前检出的
-`qubit-websocket`，config 示例按 `Cargo.toml` 的版本要求从 crates.io
-解析 `qubit-config`。
+`qubit-websocket`。config 示例使用当前 `Cargo.toml` 声明的相同
+`qubit-config` 版本和来源；相对路径从该清单所在目录解析。每个生成的
+示例 workspace 都继承 crate patch，并以当前检出的锁文件作为解析起点。
 
 ## 许可证
 

@@ -82,6 +82,9 @@ impl WsClient {
     /// client's cached aws-lc fallback. A provider installed later is used
     /// by the next WSS connection; an installed provider that cannot
     /// negotiate a safe protocol version produces `InvalidConfig`.
+    /// The calling Tokio runtime must have both I/O and time drivers enabled.
+    /// A runtime without either driver can panic when this method performs
+    /// socket I/O or starts a deadline.
     ///
     /// # Parameters
     ///
@@ -96,6 +99,10 @@ impl WsClient {
     /// Returns a [`WsError`] when the URL or client configuration is invalid,
     /// including when configured headers exceed the HTTP header map capacity,
     /// or when DNS, TCP, TLS, the handshake, the protocol, or a timeout fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the current Tokio runtime is missing its I/O or time driver.
     pub async fn connect(&self, url: &str) -> Result<WsSession, WsError> {
         self.connect_with(url, HeaderMap::new()).await
     }
@@ -107,6 +114,9 @@ impl WsClient {
     /// `InvalidConfig`. The combined header map is capacity checked before TCP
     /// connection, and a capacity error is reported as `InvalidConfig`. The URL
     /// and connection errors have the same conditions as [`WsClient::connect`].
+    /// The calling Tokio runtime must have both I/O and time drivers enabled.
+    /// A runtime without either driver can panic when this method performs
+    /// socket I/O or starts a deadline.
     ///
     /// # Parameters
     ///
@@ -124,6 +134,10 @@ impl WsClient {
     /// exceeds its capacity, or a connection stage fails as described by
     /// [`WsClient::connect`], including an incompatible installed rustls
     /// provider for WSS.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the current Tokio runtime is missing its I/O or time driver.
     pub async fn connect_with(&self, url: &str, headers: HeaderMap) -> Result<WsSession, WsError> {
         let connected = connect_socket(url, &self.options, &self.tls_config_cache, &headers).await?;
         Ok(WsSession::from_connected(connected, self.options.limits.clone()))

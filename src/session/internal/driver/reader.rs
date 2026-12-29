@@ -23,6 +23,7 @@ use super::super::bounded_queue::BoundedQueue;
 use super::super::capacity_limits::CapacityLimits;
 use super::super::close_request::CloseRequest;
 use super::super::enqueue_result::EnqueueResult;
+use super::super::peer_status::PeerStatus;
 use super::super::read_result::ReadResult;
 use super::super::session_failure::SessionFailure;
 use super::close::checked_deadline;
@@ -44,7 +45,7 @@ const CONTROL_FRAME_POLL_BUDGET: usize = 64;
 /// - `inbound`: Bounded queue receiving application messages.
 /// - `close`: Receiver for local close requests.
 /// - `close_tx`: Sender used to request writer shutdown after reader failures.
-/// - `peer_closed`: Sender publishing a peer Close status to the writer.
+/// - `peer_closed`: Sender publishing the reader and peer Close status.
 /// - `ping`: Notification used to wake the writer for a Ping response.
 /// - `no_progress_timeout`: Limit for waiting on inbound queue capacity.
 /// - `close_timeout`: Limit for completing shutdown after close begins.
@@ -55,7 +56,7 @@ pub(super) async fn read_loop<St>(
     inbound: BoundedQueue,
     mut close: watch::Receiver<Option<CloseRequest>>,
     close_tx: watch::Sender<Option<CloseRequest>>,
-    peer_closed: watch::Sender<Option<Option<u16>>>,
+    peer_closed: watch::Sender<PeerStatus>,
     ping: Arc<Notify>,
     no_progress_timeout: Duration,
     close_timeout: Duration,
@@ -126,7 +127,11 @@ where
                                 }
                                 continue;
                             }
-                            EnqueueResult::Closed => return ReadResult::Error(WsErrorKind::Internal.into()),
+                            EnqueueResult::Closed => {
+                                let failure = SessionFailure::new(WsErrorKind::Internal);
+                                let _ = peer_closed.send(PeerStatus::Failed(failure));
+                                return ReadResult::Error(failure);
+                            }
                             EnqueueResult::LocalClose => {
                                 if close_deadline.is_none() {
                                     close_deadline = match checked_deadline(close_timeout) {
@@ -137,12 +142,13 @@ where
                                 continue;
                             }
                             EnqueueResult::PeerClosed(code) => {
-                                let _ = peer_closed.send(Some(code));
+                                let _ = peer_closed.send(PeerStatus::Closed(code));
                                 return ReadResult::Closed(code);
                             }
                             EnqueueResult::ProtocolError => {
+                                let failure = SessionFailure::new(WsErrorKind::Protocol);
                                 let _ = close_tx.send(Some(CloseRequest::ProtocolError));
-                                return ReadResult::Error(WsErrorKind::Protocol.into());
+                                return ReadResult::Error(failure);
                             }
                             EnqueueResult::Overflow => {
                                 let _ = close_tx.send(Some(CloseRequest::SlowConsumer));
@@ -153,8 +159,10 @@ where
                                 return ReadResult::Error(WsErrorKind::Timeout.into());
                             }
                             EnqueueResult::Error(kind) => {
+                                let failure = kind;
+                                let _ = peer_closed.send(PeerStatus::Failed(failure));
                                 let _ = close_tx.send(Some(CloseRequest::Local));
-                                return ReadResult::Error(kind);
+                                return ReadResult::Error(failure);
                             }
                         }
                     }
@@ -162,22 +170,25 @@ where
                     Some(Ok(Message::Pong(_))) => {}
                     Some(Ok(Message::Close(frame))) => {
                         let code = frame.map(|frame| u16::from(frame.code));
-                        let _ = peer_closed.send(Some(code));
+                        let _ = peer_closed.send(PeerStatus::Closed(code));
                         return ReadResult::Closed(code);
                     }
                     Some(Ok(_)) => {}
                     Some(Err(error)) => {
-                        let request = if matches!(error, TungsteniteError::Protocol(ProtocolError::InvalidCloseSequence)) {
-                            CloseRequest::ProtocolError
-                        } else {
-                            CloseRequest::Local
-                        };
+                        let failure = SessionFailure::from_tungstenite(&error, capacity);
+                        let protocol_error = matches!(error, TungsteniteError::Protocol(ProtocolError::InvalidCloseSequence));
+                        if !protocol_error {
+                            let _ = peer_closed.send(PeerStatus::Failed(failure));
+                        }
+                        let request = if protocol_error { CloseRequest::ProtocolError } else { CloseRequest::Local };
                         let _ = close_tx.send(Some(request));
-                        return ReadResult::Error(SessionFailure::from_tungstenite(&error, capacity));
+                        return ReadResult::Error(failure);
                     }
                     None => {
+                        let failure = SessionFailure::new(WsErrorKind::Protocol);
+                        let _ = peer_closed.send(PeerStatus::Failed(failure));
                         let _ = close_tx.send(Some(CloseRequest::Local));
-                        return ReadResult::Error(WsErrorKind::Protocol.into());
+                        return ReadResult::Error(failure);
                     }
                 }
             }

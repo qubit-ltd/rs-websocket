@@ -25,6 +25,7 @@ use tokio::sync::Notify;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 
+use super::super::peer_status::PeerStatus;
 use super::BoundedQueue;
 use super::CapacityLimits;
 use super::CloseAction;
@@ -102,7 +103,7 @@ async fn test_driver_completion_is_idempotent_and_preserves_timeout() {
     DriverCompletion::new(&DriverContext {
         inbound: BoundedQueue::new(1, 16),
         outbound: outbound.clone(),
-        close: watch::channel(None).1,
+        close: watch::channel(None::<CloseRequest>).1,
         close_tx: watch::channel(None).0,
         terminal: terminal.clone(),
         terminal_changed: terminal_changed.clone(),
@@ -136,7 +137,7 @@ async fn test_driver_completion_notifies_once_on_normal_publication() {
     let context = DriverContext {
         inbound: BoundedQueue::new(1, 16),
         outbound: BoundedQueue::new(1, 16),
-        close: watch::channel(None).1,
+        close: watch::channel(None::<CloseRequest>).1,
         close_tx: watch::channel(None).0,
         terminal: terminal.clone(),
         terminal_changed: terminal_changed.clone(),
@@ -363,7 +364,7 @@ use crate::ws_message::WsMessage;
 async fn test_idle_reader_is_not_bounded_by_no_progress_timeout() {
     let inbound = BoundedQueue::new(1, 8);
     let (close_tx, close_rx) = watch::channel(None);
-    let (peer_closed, _peer_rx) = watch::channel(None);
+    let (peer_closed, _peer_rx) = watch::channel(PeerStatus::Open);
     let reader = read_loop(
         futures_util::stream::pending(),
         inbound,
@@ -393,7 +394,7 @@ async fn test_reader_ignores_application_data_after_local_close_but_observes_pee
     let inbound = BoundedQueue::new(1, 8);
     inbound.close();
     let (close_tx, close_rx) = watch::channel(Some(CloseRequest::Local));
-    let (peer_closed, _) = watch::channel(None);
+    let (peer_closed, _) = watch::channel(PeerStatus::Open);
     let stream = futures_util::stream::iter([Ok(Message::Text("discarded".into())), Ok(Message::Close(None))]);
 
     let result = read_loop(
@@ -418,7 +419,7 @@ async fn test_reader_reports_unexpected_inbound_queue_close_as_internal_error() 
     let inbound = BoundedQueue::new(1, 8);
     inbound.close();
     let (close_tx, close_rx) = watch::channel(None);
-    let (peer_closed, _) = watch::channel(None);
+    let (peer_closed, _) = watch::channel(PeerStatus::Open);
     let stream = futures_util::stream::iter([Ok(Message::Text("unexpected".into()))]);
 
     let result = read_loop(
@@ -581,7 +582,7 @@ async fn test_send_rejects_unrepresentable_no_progress_deadline() {
         flush_seen: Arc::new(Notify::new()),
     };
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
-    let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
+    let (_peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
 
     let result = send_envelope(
         &mut sink,
@@ -602,7 +603,7 @@ async fn test_send_rejects_unrepresentable_no_progress_deadline() {
 #[tokio::test]
 async fn test_reader_rejects_unrepresentable_close_deadline() {
     let (close_tx, close_rx) = watch::channel(Some(CloseRequest::Local));
-    let (peer_closed, _) = watch::channel(None);
+    let (peer_closed, _) = watch::channel(PeerStatus::Open);
 
     let result = read_loop(
         futures_util::stream::pending(),
@@ -874,15 +875,15 @@ async fn assert_reader_failure_closes_outbound_before_writer_completion(
         },
     ));
 
-    tokio::select! {
-        _ = async {
-            if wait_for_flush {
-                flush_seen.notified().await;
-            } else {
-                close_seen.notified().await;
-            }
-        } => {},
-        result = &mut driver => panic!("driver finished before writer gate: {result:?}"),
+    if wait_for_flush {
+        tokio::select! {
+            _ = flush_seen.notified() => {},
+            result = &mut driver => panic!("driver finished before writer gate: {result:?}"),
+        }
+    } else {
+        tokio::time::timeout(Duration::from_secs(1), close_seen.notified())
+            .await
+            .expect("reader failure initiates a bounded Close write");
     }
     assert_eq!(
         outbound.try_push(WsMessage::Text("late".into())),
@@ -978,7 +979,7 @@ async fn test_closed_outbound_without_close_request_is_internal_error() {
     let outbound = BoundedQueue::new(1, 16);
     outbound.close();
     let (_close_tx, close) = watch::channel(None);
-    let (_peer_closed_tx, peer_closed) = watch::channel(None);
+    let (_peer_closed_tx, peer_closed) = watch::channel(PeerStatus::Open);
     let state = Arc::new(Mutex::new(SinkState::default()));
     let sink = ControlledSink {
         state,
@@ -1275,7 +1276,7 @@ async fn test_closed_close_signal_without_request_is_internal_error() {
     let outbound = BoundedQueue::new(1, 16);
     let (close_tx, close) = watch::channel(None);
     drop(close_tx);
-    let (_peer_closed_tx, peer_closed) = watch::channel(None);
+    let (_peer_closed_tx, peer_closed) = watch::channel(PeerStatus::Open);
     let sink = ControlledSink {
         state: Arc::new(Mutex::new(SinkState::default())),
         poll_ready_seen: Arc::new(Notify::new()),
@@ -1304,7 +1305,7 @@ async fn test_peer_close_waits_for_writer_result_before_selecting_termination() 
     assert_eq!(
         complete_after_reader(
             ReadResult::Closed(Some(1000)),
-            watch::channel(None).1,
+            watch::channel(PeerStatus::Open).1,
             writer.as_mut(),
             Duration::from_secs(1)
         )
@@ -1317,7 +1318,7 @@ async fn test_peer_close_waits_for_writer_result_before_selecting_termination() 
 
 #[tokio::test]
 async fn test_complete_after_reader_uses_close_snapshot_updated_during_writer_wait() {
-    let (peer_closed_tx, peer_closed) = watch::channel(None);
+    let (peer_closed_tx, peer_closed) = watch::channel(PeerStatus::Open);
     let (writer_release_tx, writer_release_rx) = tokio::sync::oneshot::channel();
     let (writer_started_tx, writer_started_rx) = tokio::sync::oneshot::channel();
     let mut writer = Box::pin(async move {
@@ -1336,7 +1337,9 @@ async fn test_complete_after_reader_uses_close_snapshot_updated_during_writer_wa
     });
 
     writer_started_rx.await.expect("writer is being awaited");
-    peer_closed_tx.send(Some(Some(1009))).expect("reader remains active");
+    peer_closed_tx
+        .send(PeerStatus::Closed(Some(1009)))
+        .expect("reader remains active");
     writer_release_tx.send(()).expect("writer remains active");
 
     assert_eq!(
@@ -1347,16 +1350,16 @@ async fn test_complete_after_reader_uses_close_snapshot_updated_during_writer_wa
 
 #[test]
 fn test_writer_first_uses_peer_close_snapshot() {
-    let (peer_closed_tx, peer_observer) = watch::channel(None);
+    let (peer_closed_tx, peer_observer) = watch::channel(PeerStatus::Open);
     peer_closed_tx
-        .send(Some(Some(1009)))
+        .send(PeerStatus::Closed(Some(1009)))
         .expect("writer observes peer Close");
     assert_eq!(
         finish_after_writer(None, &peer_observer),
         WsTermination::Closed { code: Some(1009) }
     );
 
-    let (_peer_closed_tx, peer_observer) = watch::channel(None);
+    let (_peer_closed_tx, peer_observer) = watch::channel(PeerStatus::Open);
     assert_eq!(
         finish_after_writer(None, &peer_observer),
         WsTermination::Error {
@@ -1371,7 +1374,7 @@ async fn test_peer_close_drops_writer_when_close_wait_expires() {
     assert_eq!(
         complete_after_reader(
             ReadResult::Closed(Some(1000)),
-            watch::channel(None).1,
+            watch::channel(PeerStatus::Open).1,
             writer.as_mut(),
             Duration::from_millis(10)
         )
@@ -1383,12 +1386,80 @@ async fn test_peer_close_drops_writer_when_close_wait_expires() {
 }
 
 #[tokio::test]
+async fn test_reader_failure_close_write_is_bounded_by_close_timeout() {
+    let state = Arc::new(Mutex::new(SinkState {
+        close_pending: true,
+        ..SinkState::default()
+    }));
+    let mut sink = ControlledSink {
+        state: state.clone(),
+        poll_ready_seen: Arc::new(Notify::new()),
+        close_seen: Arc::new(Notify::new()),
+        flush_seen: Arc::new(Notify::new()),
+    };
+    let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
+    let (_peer_tx, mut peer_closed) = watch::channel(PeerStatus::Failed(SessionFailure::new(WsErrorKind::Protocol)));
+    let result = finish_writer(
+        &mut sink,
+        CloseAction::ReaderFailed,
+        &mut close,
+        &mut peer_closed,
+        Duration::from_millis(20),
+        CapacityLimits::default(),
+    )
+    .await;
+    assert_eq!(result.map(|failure| failure.kind), Some(WsErrorKind::Timeout));
+    assert!(state.lock().expect("sink state poisoned").events.contains(&"close"));
+}
+
+#[tokio::test]
+async fn test_reader_failure_interrupts_local_confirmation_without_second_close() {
+    let state = Arc::new(Mutex::new(SinkState::default()));
+    let close_seen = Arc::new(Notify::new());
+    let mut sink = ControlledSink {
+        state: state.clone(),
+        poll_ready_seen: Arc::new(Notify::new()),
+        close_seen: close_seen.clone(),
+        flush_seen: Arc::new(Notify::new()),
+    };
+    let (close_tx, mut close) = watch::channel(None::<CloseRequest>);
+    let (peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
+    close_tx.send(Some(CloseRequest::Local)).expect("close receiver exists");
+    let mut finishing = Box::pin(finish_writer(
+        &mut sink,
+        CloseAction::Local,
+        &mut close,
+        &mut peer_closed,
+        Duration::from_secs(2),
+        CapacityLimits::default(),
+    ));
+    tokio::select! {
+        _ = close_seen.notified() => {},
+        result = &mut finishing => panic!("local close should wait for confirmation: {result:?}"),
+    }
+    peer_tx
+        .send(PeerStatus::Failed(SessionFailure::new(WsErrorKind::Protocol)))
+        .expect("writer observes reader failure");
+    assert_eq!(finishing.await, None);
+    assert_eq!(
+        state
+            .lock()
+            .expect("sink state poisoned")
+            .events
+            .iter()
+            .filter(|event| **event == "close")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn test_writer_panic_is_internal_error() {
     let mut writer = std::pin::pin!(async { Err(()) });
     assert_eq!(
         complete_after_reader(
             ReadResult::Closed(Some(1000)),
-            watch::channel(None).1,
+            watch::channel(PeerStatus::Open).1,
             writer.as_mut(),
             Duration::from_secs(1)
         )
@@ -1403,7 +1474,7 @@ async fn test_writer_panic_is_internal_error() {
 fn test_termination_resolution_preserves_close_codes_and_error_precedence() {
     for code in [Some(1000), Some(1009), None] {
         assert_eq!(
-            resolve_termination(ReadResult::Closed(code), None, Some(code)),
+            resolve_termination(ReadResult::Closed(code), None, PeerStatus::Closed(code)),
             WsTermination::Closed { code }
         );
     }
@@ -1411,21 +1482,21 @@ fn test_termination_resolution_preserves_close_codes_and_error_precedence() {
         resolve_termination(
             ReadResult::Closed(Some(1000)),
             Some(SessionFailure::new(WsErrorKind::Timeout)),
-            Some(Some(1000))
+            PeerStatus::Closed(Some(1000))
         ),
         WsTermination::Error {
             kind: WsErrorKind::Timeout
         }
     );
     assert_eq!(
-        resolve_termination(ReadResult::LocalClose, None, None),
+        resolve_termination(ReadResult::LocalClose, None, PeerStatus::Open),
         WsTermination::Error {
             kind: WsErrorKind::Internal
         }
     );
     for code in [Some(1000), Some(1009), None] {
         assert_eq!(
-            resolve_termination(ReadResult::LocalClose, None, Some(code)),
+            resolve_termination(ReadResult::LocalClose, None, PeerStatus::Closed(code)),
             WsTermination::Closed { code }
         );
     }
@@ -1433,7 +1504,7 @@ fn test_termination_resolution_preserves_close_codes_and_error_precedence() {
         resolve_termination(
             ReadResult::LocalClose,
             Some(SessionFailure::new(WsErrorKind::Transport)),
-            None
+            PeerStatus::Open
         )
         .termination,
         WsTermination::Error {
@@ -1444,7 +1515,7 @@ fn test_termination_resolution_preserves_close_codes_and_error_precedence() {
         resolve_termination(
             ReadResult::Error(SessionFailure::new(WsErrorKind::Protocol)),
             Some(SessionFailure::new(WsErrorKind::Timeout)),
-            None
+            PeerStatus::Open
         ),
         WsTermination::Error {
             kind: WsErrorKind::Protocol
@@ -1459,7 +1530,7 @@ fn test_termination_keeps_only_the_winning_failure_diagnostic() {
         kind: WsErrorKind::Transport,
         io_error_kind: Some(std::io::ErrorKind::BrokenPipe),
     };
-    let terminal = resolve_termination(ReadResult::Error(reader_protocol), Some(writer_io), None);
+    let terminal = resolve_termination(ReadResult::Error(reader_protocol), Some(writer_io), PeerStatus::Open);
     assert_eq!(
         terminal.termination,
         WsTermination::Error {
@@ -1475,7 +1546,7 @@ fn test_termination_keeps_only_the_winning_failure_diagnostic() {
     let terminal = resolve_termination(
         ReadResult::Error(reader_io),
         Some(SessionFailure::new(WsErrorKind::Protocol)),
-        None,
+        PeerStatus::Open,
     );
     assert_eq!(
         terminal.termination,
@@ -1498,7 +1569,7 @@ async fn test_close_action_dispatch_preserves_existing_io_paths() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let mut sink = ActionSink { events: events.clone() };
         let (_close_tx, mut close) = watch::channel(None);
-        let (_peer_tx, mut peer_closed) = watch::channel(None);
+        let (_peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
         let result = finish_writer(
             &mut sink,
             action,
@@ -1515,8 +1586,8 @@ async fn test_close_action_dispatch_preserves_existing_io_paths() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let mut sink = ActionSink { events: events.clone() };
     let (_close_tx, mut close) = watch::channel(None);
-    let (peer_tx, mut peer_closed) = watch::channel(None);
-    peer_tx.send(Some(None)).expect("peer close was observed");
+    let (peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
+    peer_tx.send(PeerStatus::Closed(None)).expect("peer close was observed");
     let result = finish_writer(
         &mut sink,
         CloseAction::Local,
@@ -1535,7 +1606,7 @@ async fn test_close_action_dispatch_preserves_existing_io_paths() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let mut sink = ActionSink { events: events.clone() };
     let (_close_tx, mut close) = watch::channel(None);
-    let (_peer_tx, mut peer_closed) = watch::channel(None);
+    let (_peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let result = finish_writer(
         &mut sink,
         CloseAction::SlowConsumer,
@@ -1565,7 +1636,7 @@ async fn test_ping_flush_continues_after_peer_watch_noop_update() {
         flush_seen: flush_seen.clone(),
     };
     let (_close_tx, mut close) = watch::channel(None);
-    let (peer_tx, mut peer_closed) = watch::channel(None);
+    let (peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let flush = ping_flush_until(
         &mut sink,
         tokio::time::Instant::now() + Duration::from_secs(5),
@@ -1579,8 +1650,8 @@ async fn test_ping_flush_continues_after_peer_watch_noop_update() {
         _result = &mut flush => panic!("flush completed before its gate was released"),
     }
 
-    peer_tx.send_replace(Some(None));
-    peer_tx.send_replace(None);
+    peer_tx.send_replace(PeerStatus::Closed(None));
+    peer_tx.send_replace(PeerStatus::Open);
     assert!(
         tokio::time::timeout(Duration::from_millis(50), flush.as_mut())
             .await
@@ -1609,7 +1680,7 @@ async fn test_continuous_ping_allows_outbound_progress() {
         .expect("second outbound message fits");
     let ping = Arc::new(Notify::new());
     ping.notify_one();
-    let (peer_closed_tx, peer_closed) = watch::channel(None::<Option<u16>>);
+    let (peer_closed_tx, peer_closed) = watch::channel(PeerStatus::Open);
     let (_close_tx, close) = watch::channel(None::<CloseRequest>);
     let events = Arc::new(Mutex::new(Vec::new()));
     let ping_flushes = Arc::new(Atomic::new(0));
@@ -1674,7 +1745,7 @@ async fn test_ping_precedes_next_outbound_after_outbound_only_turn() {
         .try_push(WsMessage::Text("alpha".to_owned()))
         .expect("first outbound message fits");
     let ping = Arc::new(Notify::new());
-    let (peer_closed_tx, peer_closed) = watch::channel(None::<Option<u16>>);
+    let (peer_closed_tx, peer_closed) = watch::channel(PeerStatus::Open);
     let (_close_tx, close) = watch::channel(None::<CloseRequest>);
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = PingAfterFirstMessageSink {
@@ -1717,7 +1788,7 @@ async fn test_ping_precedes_next_outbound_after_outbound_only_turn() {
 
 struct PingAfterFirstMessageSink {
     ping: Arc<Notify>,
-    peer_closed: watch::Sender<Option<Option<u16>>>,
+    peer_closed: watch::Sender<PeerStatus>,
     events: Arc<Mutex<Vec<&'static str>>>,
     queue: BoundedQueue,
     publish_pending: bool,
@@ -1744,7 +1815,7 @@ impl Sink<Message> for PingAfterFirstMessageSink {
         self.business_flush_pending = true;
         if event == "start_send:beta" {
             self.peer_closed
-                .send(Some(None))
+                .send(PeerStatus::Closed(None))
                 .expect("writer retains the peer Close receiver");
         }
         Ok(())
@@ -1780,7 +1851,7 @@ impl Sink<Message> for PingAfterFirstMessageSink {
 
 struct ContinuousPingSink {
     ping: Arc<Notify>,
-    peer_closed: watch::Sender<Option<Option<u16>>>,
+    peer_closed: watch::Sender<PeerStatus>,
     events: Arc<Mutex<Vec<String>>>,
     ping_flushes: Arc<Atomic<usize>>,
     business_started: Arc<Atomic<bool>>,
@@ -1807,7 +1878,7 @@ impl Sink<Message> for ContinuousPingSink {
         self.business_started.store_seq_cst(true);
         if sent_count == 2 {
             self.peer_closed
-                .send(Some(None))
+                .send(PeerStatus::Closed(None))
                 .expect("writer retains the peer Close receiver");
         }
         Ok(())
@@ -2007,7 +2078,7 @@ async fn test_inflight_message_budget_backpressure() {
     };
     let flush_seen = sink.flush_seen.clone();
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
-    let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
+    let (_peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let ping = Notify::new();
     let mut send = std::pin::pin!(send_envelope(
         &mut sink,
@@ -2047,7 +2118,7 @@ async fn test_inflight_byte_budget_backpressure() {
         flush_seen: Arc::new(Notify::new()),
     };
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
-    let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
+    let (_peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let ping = Notify::new();
     let mut send = std::pin::pin!(send_envelope(
         &mut sink,
@@ -2084,7 +2155,7 @@ async fn test_inflight_flush_completion_releases_both_budgets() {
         flush_seen: Arc::new(Notify::new()),
     };
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
-    let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
+    let (_peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let ping = Notify::new();
     let mut send = std::pin::pin!(send_envelope(
         &mut sink,
@@ -2127,7 +2198,7 @@ async fn test_inflight_ping_preserves_budget_until_flush_completes() {
     };
     let ping = Notify::new();
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
-    let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
+    let (_peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let mut send = std::pin::pin!(send_envelope(
         &mut sink,
         envelope,
@@ -2188,7 +2259,7 @@ async fn assert_idle_ping_flush_observes_close(local: bool) {
         flush_seen: flush_seen.clone(),
     };
     let (close_tx, close_rx) = watch::channel(None::<CloseRequest>);
-    let (peer_tx, peer_rx) = watch::channel(None::<Option<u16>>);
+    let (peer_tx, peer_rx) = watch::channel(PeerStatus::Open);
     let ping = Arc::new(Notify::new());
     let writer = write_loop(
         sink,
@@ -2215,10 +2286,14 @@ async fn assert_idle_ping_flush_observes_close(local: bool) {
             _ = close_seen.notified() => {},
             result = writer.as_mut() => panic!("local close finished before its Close was observable: {result:?}"),
         }
-        peer_tx.send(Some(None)).expect("writer observes peer acknowledgement");
+        peer_tx
+            .send(PeerStatus::Closed(None))
+            .expect("writer observes peer acknowledgement");
         assert_eq!(writer.await, None);
     } else {
-        peer_tx.send(Some(Some(1000))).expect("writer observes peer Close");
+        peer_tx
+            .send(PeerStatus::Closed(Some(1000)))
+            .expect("writer observes peer Close");
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(1), writer.as_mut())
                 .await
@@ -2254,7 +2329,7 @@ async fn assert_inflight_ping_flush_observes_close(local: bool) {
         flush_seen: flush_seen.clone(),
     };
     let (close_tx, mut close_rx) = watch::channel(None::<CloseRequest>);
-    let (peer_tx, mut peer_rx) = watch::channel(None::<Option<u16>>);
+    let (peer_tx, mut peer_rx) = watch::channel(PeerStatus::Open);
     let ping = Notify::new();
     let send = send_envelope(
         &mut sink,
@@ -2287,10 +2362,14 @@ async fn assert_inflight_ping_flush_observes_close(local: bool) {
             _ = close_seen.notified() => {},
             _ = send.as_mut() => panic!("local close finished before its Close was observable"),
         }
-        peer_tx.send(Some(None)).expect("writer observes peer acknowledgement");
+        peer_tx
+            .send(PeerStatus::Closed(None))
+            .expect("writer observes peer acknowledgement");
         assert!(matches!(send.await, SendResult::Exit(None)));
     } else {
-        peer_tx.send(Some(Some(1000))).expect("writer observes peer Close");
+        peer_tx
+            .send(PeerStatus::Closed(Some(1000)))
+            .expect("writer observes peer Close");
         assert!(matches!(
             tokio::time::timeout(Duration::from_secs(1), send.as_mut())
                 .await
@@ -2329,7 +2408,7 @@ async fn test_inflight_ping_close_write_timeout_releases_budget_without_peer_ack
         flush_seen: flush_seen.clone(),
     };
     let (close_tx, mut close_rx) = watch::channel(None::<CloseRequest>);
-    let (_peer_tx, mut peer_rx) = watch::channel(None::<Option<u16>>);
+    let (_peer_tx, mut peer_rx) = watch::channel(PeerStatus::Open);
     let ping = Notify::new();
     let send = send_envelope(
         &mut sink,
@@ -2387,7 +2466,7 @@ async fn test_inflight_local_close_releases_budget_after_peer_ack() {
         flush_seen: Arc::new(Notify::new()),
     };
     let (close_tx, mut close) = watch::channel(None::<CloseRequest>);
-    let (peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
+    let (peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let ping = Notify::new();
     let mut send = std::pin::pin!(send_envelope(
         &mut sink,
@@ -2418,7 +2497,9 @@ async fn test_inflight_local_close_releases_budget_after_peer_ack() {
         (1, 7),
         "local close keeps the reservation until peer ack"
     );
-    peer_tx.send(Some(None)).expect("peer-close receiver exists");
+    peer_tx
+        .send(PeerStatus::Closed(None))
+        .expect("peer-close receiver exists");
     assert!(matches!(
         tokio::time::timeout(Duration::from_secs(2), send.as_mut()).await,
         Ok(SendResult::Exit(None))
@@ -2444,7 +2525,7 @@ async fn test_inflight_peer_close_releases_budget_after_flush_exit() {
         flush_seen: Arc::new(Notify::new()),
     };
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
-    let (peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
+    let (peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let ping = Notify::new();
     let mut send = std::pin::pin!(send_envelope(
         &mut sink,
@@ -2458,7 +2539,9 @@ async fn test_inflight_peer_close_releases_budget_after_flush_exit() {
     ));
 
     assert!(futures_util::poll!(send.as_mut()).is_pending());
-    peer_tx.send(Some(None)).expect("peer-close receiver exists");
+    peer_tx
+        .send(PeerStatus::Closed(None))
+        .expect("peer-close receiver exists");
     assert!(futures_util::poll!(send.as_mut()).is_pending());
     assert_eq!(
         queue.usage(),
@@ -2491,7 +2574,7 @@ async fn test_inflight_no_progress_timeout_releases_budget() {
         flush_seen: Arc::new(Notify::new()),
     };
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
-    let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
+    let (_peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let ping = Notify::new();
     let mut send = std::pin::pin!(send_envelope(
         &mut sink,
@@ -2532,7 +2615,7 @@ async fn test_inflight_flush_error_releases_budget() {
         flush_seen: Arc::new(Notify::new()),
     };
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
-    let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
+    let (_peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let ping = Notify::new();
     let mut send = std::pin::pin!(send_envelope(
         &mut sink,
@@ -2573,7 +2656,7 @@ async fn test_inflight_cancel_releases_budget() {
         flush_seen: Arc::new(Notify::new()),
     };
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
-    let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
+    let (_peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let ping = Notify::new();
     {
         let mut send = std::pin::pin!(send_envelope(
@@ -2616,7 +2699,7 @@ async fn test_controlled_flush_failure_is_transport_error() {
     assert_eq!(
         complete_after_reader(
             ReadResult::Closed(Some(1000)),
-            watch::channel(None).1,
+            watch::channel(PeerStatus::Open).1,
             writer.as_mut(),
             Duration::from_secs(1)
         )
@@ -2645,7 +2728,7 @@ async fn test_controlled_pending_flush_is_timeout() {
     assert_eq!(
         complete_after_reader(
             ReadResult::Closed(Some(1000)),
-            watch::channel(None).1,
+            watch::channel(PeerStatus::Open).1,
             writer.as_mut(),
             Duration::from_secs(1)
         )
@@ -2675,7 +2758,7 @@ async fn test_ping_flush_interrupts_pending_business_poll_ready() {
     };
     let ping = Notify::new();
     let (_close_tx, mut close) = watch::channel(None::<CloseRequest>);
-    let (_peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
+    let (_peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let send = send_envelope(
         &mut sink,
         envelope,
@@ -2726,7 +2809,7 @@ async fn test_local_close_during_pending_business_write_waits_for_peer_ack() {
     };
     let ping = Notify::new();
     let (close_tx, mut close) = watch::channel(None::<CloseRequest>);
-    let (peer_tx, mut peer_closed) = watch::channel(None::<Option<u16>>);
+    let (peer_tx, mut peer_closed) = watch::channel(PeerStatus::Open);
     let send = send_envelope(
         &mut sink,
         envelope,
@@ -2748,7 +2831,9 @@ async fn test_local_close_during_pending_business_write_waits_for_peer_ack() {
         _ = close_seen.notified() => {},
         _ = &mut send => panic!("successful Close must wait for peer confirmation"),
     }
-    peer_tx.send(Some(None)).expect("peer-close receiver exists");
+    peer_tx
+        .send(PeerStatus::Closed(None))
+        .expect("peer-close receiver exists");
     assert!(matches!(send.await, SendResult::Exit(None)));
 
     let events = &state.lock().expect("sink state poisoned").events;

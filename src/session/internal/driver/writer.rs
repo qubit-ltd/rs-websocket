@@ -23,6 +23,7 @@ use super::super::capacity_limits::CapacityLimits;
 use super::super::close_action::CloseAction;
 use super::super::close_request::CloseRequest;
 use super::super::envelope::Envelope;
+use super::super::peer_status::PeerStatus;
 use super::super::ping_flush_event::PingFlushEvent;
 use super::super::ping_flush_result::PingFlushResult;
 use super::super::send_event::SendEvent;
@@ -57,7 +58,7 @@ pub(super) async fn write_loop<S>(
     mut sink: S,
     outbound: BoundedQueue,
     mut close: watch::Receiver<Option<CloseRequest>>,
-    mut peer_closed: watch::Receiver<Option<Option<u16>>>,
+    mut peer_closed: watch::Receiver<PeerStatus>,
     ping: Arc<Notify>,
     no_progress_timeout: Duration,
     close_timeout: Duration,
@@ -74,8 +75,11 @@ where
                 if changed.is_err() {
                     return finish_writer(&mut sink, CloseAction::PeerWatchEnded, &mut close, &mut peer_closed, close_timeout, capacity).await;
                 }
-                if peer_closed.borrow().is_some() {
-                    return finish_writer(&mut sink, CloseAction::PeerClosed, &mut close, &mut peer_closed, close_timeout, capacity).await;
+                let status = *peer_closed.borrow();
+                match status {
+                    PeerStatus::Closed(_) => return finish_writer(&mut sink, CloseAction::PeerClosed, &mut close, &mut peer_closed, close_timeout, capacity).await,
+                    PeerStatus::Failed(_) => return finish_writer(&mut sink, CloseAction::ReaderFailed, &mut close, &mut peer_closed, close_timeout, capacity).await,
+                    PeerStatus::Open => {}
                 }
             }
             changed = close.changed() => {
@@ -140,7 +144,10 @@ where
                             }
                             PingFlushResult::CloseChanged { request: None } => {}
                             PingFlushResult::PeerClosed => {
-                                if peer_closed.borrow().is_none() {
+                                if matches!(*peer_closed.borrow(), PeerStatus::Failed(_)) {
+                                    return finish_writer(&mut sink, CloseAction::ReaderFailed, &mut close, &mut peer_closed, close_timeout, capacity).await;
+                                }
+                                if matches!(*peer_closed.borrow(), PeerStatus::Open) {
                                     return finish_writer(&mut sink, CloseAction::PeerWatchEnded, &mut close, &mut peer_closed, close_timeout, capacity).await;
                                 }
                                 return finish_writer(
@@ -272,7 +279,7 @@ pub(super) async fn send_envelope<S>(
     sink: &mut S,
     envelope: Envelope,
     close: &mut watch::Receiver<Option<CloseRequest>>,
-    peer_closed: &mut watch::Receiver<Option<Option<u16>>>,
+    peer_closed: &mut watch::Receiver<PeerStatus>,
     ping: &Notify,
     no_progress_timeout: Duration,
     close_timeout: Duration,
@@ -297,7 +304,7 @@ where
         let event = tokio::select! {
             biased;
             changed = peer_closed.changed() => {
-                if changed.is_err() || peer_closed.borrow().is_some() {
+                if changed.is_err() || !matches!(*peer_closed.borrow(), PeerStatus::Open) {
                     SendEvent::PeerClosed
                 } else {
                     continue;
@@ -315,7 +322,20 @@ where
 
         match event {
             SendEvent::PeerClosed => {
-                if peer_closed.borrow().is_some() {
+                if matches!(*peer_closed.borrow(), PeerStatus::Failed(_)) {
+                    return SendResult::Exit(
+                        finish_writer(
+                            sink,
+                            CloseAction::ReaderFailed,
+                            close,
+                            peer_closed,
+                            close_timeout,
+                            capacity,
+                        )
+                        .await,
+                    );
+                }
+                if matches!(*peer_closed.borrow(), PeerStatus::Closed(_)) {
                     return SendResult::Exit(
                         finish_writer(
                             sink,
@@ -382,7 +402,20 @@ where
                     }
                 }
                 PingFlushResult::PeerClosed => {
-                    if peer_closed.borrow().is_none() {
+                    if matches!(*peer_closed.borrow(), PeerStatus::Failed(_)) {
+                        return SendResult::Exit(
+                            finish_writer(
+                                sink,
+                                CloseAction::ReaderFailed,
+                                close,
+                                peer_closed,
+                                close_timeout,
+                                capacity,
+                            )
+                            .await,
+                        );
+                    }
+                    if matches!(*peer_closed.borrow(), PeerStatus::Open) {
                         return SendResult::Exit(
                             finish_writer(
                                 sink,
@@ -526,7 +559,7 @@ pub(super) async fn ping_flush_until<S>(
     sink: &mut S,
     deadline: Instant,
     close: &mut watch::Receiver<Option<CloseRequest>>,
-    peer_closed: &mut watch::Receiver<Option<Option<u16>>>,
+    peer_closed: &mut watch::Receiver<PeerStatus>,
     capacity: CapacityLimits,
 ) -> PingFlushResult
 where
@@ -536,7 +569,7 @@ where
         let event = tokio::select! {
             biased;
             changed = peer_closed.changed() => {
-                if changed.is_err() || peer_closed.borrow().is_some() {
+                if changed.is_err() || !matches!(*peer_closed.borrow(), PeerStatus::Open) {
                     PingFlushEvent::PeerClosed
                 } else {
                     PingFlushEvent::PeerUpdated

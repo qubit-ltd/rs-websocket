@@ -62,7 +62,6 @@ async fn test_invalid_utf8_is_protocol_error() {
     for (case, wire) in cases {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let (release_tx, release_rx) = oneshot::channel();
         let peer = spawn(async move {
             let (socket, _) = timeout(TEST_TIMEOUT, listener.accept()).await.unwrap().unwrap();
             let mut websocket = timeout(TEST_TIMEOUT, accept_async(socket)).await.unwrap().unwrap();
@@ -70,7 +69,22 @@ async fn test_invalid_utf8_is_protocol_error() {
                 .await
                 .unwrap()
                 .unwrap();
-            timeout(TEST_TIMEOUT, release_rx).await.unwrap().unwrap();
+            let close = timeout(TEST_TIMEOUT, websocket.next())
+                .await
+                .expect("client writes Close after invalid UTF-8")
+                .expect("client keeps the connection while the peer withholds acknowledgement")
+                .expect("Close frame is valid");
+            assert!(
+                matches!(close, Message::Close(_)),
+                "expected the client's Close, received {close:?}"
+            );
+            assert!(
+                timeout(TEST_TIMEOUT, websocket.next())
+                    .await
+                    .expect("failed reader releases the WebSocket driver")
+                    .is_none(),
+                "peer intentionally withholds Close acknowledgement"
+            );
         });
         let client = WsClient::builder()
             .limits(WsSessionLimits {
@@ -98,7 +112,6 @@ async fn test_invalid_utf8_is_protocol_error() {
         assert!(timeout(TEST_TIMEOUT, session.receive()).await.unwrap().is_none());
         let error = timeout(TEST_TIMEOUT, session.close()).await.unwrap().unwrap_err();
         assert_eq!(error.kind(), WsErrorKind::Protocol, "{case}");
-        release_tx.send(()).expect("release protocol fixture");
         timeout(TEST_TIMEOUT, peer).await.unwrap().unwrap();
     }
 }
@@ -556,6 +569,8 @@ async fn test_wss_rejects_hostname_mismatch_for_explicitly_trusted_test_ca() {
 #[derive(Clone, Copy, Debug)]
 enum ResponseCase {
     Status(u16),
+    Http10Status(u16),
+    Http10Switching,
     MissingUpgrade,
     MissingConnection,
     Connection(&'static str),
@@ -610,6 +625,12 @@ async fn send_raw_response(mut socket: TcpStream, case: ResponseCase) -> io::Res
         ResponseCase::Status(status) => {
             format!("HTTP/1.1 {status} Test\r\nContent-Length: 0\r\n\r\n")
         }
+        ResponseCase::Http10Status(status) => {
+            format!("HTTP/1.0 {status} Test\r\nContent-Length: 0\r\n\r\n")
+        }
+        ResponseCase::Http10Switching => format!(
+            "HTTP/1.0 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        ),
         ResponseCase::MissingUpgrade => format!(
             "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
         ),
@@ -654,6 +675,63 @@ async fn send_raw_response(mut socket: TcpStream, case: ResponseCase) -> io::Res
         ),
     };
     reader.get_mut().write_all(response.as_bytes()).await
+}
+
+#[tokio::test]
+async fn test_http_status_details_require_a_valid_http_11_response() {
+    let client = WsClient::builder().build().unwrap();
+    for use_headers in [false, true] {
+        let address = serve_raw_response(ResponseCase::Status(401)).await;
+        let result = async {
+            if use_headers {
+                client.connect_with(&format!("ws://{address}/"), HeaderMap::new()).await
+            } else {
+                client.connect(&format!("ws://{address}/")).await
+            }
+        };
+        let error = expect_error(
+            timeout(TEST_TIMEOUT, result)
+                .await
+                .expect("HTTP/1.1 rejection finishes"),
+        );
+        assert_eq!(error.kind(), WsErrorKind::Handshake);
+        assert_eq!(error.status_code(), Some(401));
+        assert_eq!(error.handshake_failure(), Some(WsHandshakeFailure::Status(401)));
+
+        let address = serve_raw_response(ResponseCase::Http10Status(401)).await;
+        let result = async {
+            if use_headers {
+                client.connect_with(&format!("ws://{address}/"), HeaderMap::new()).await
+            } else {
+                client.connect(&format!("ws://{address}/")).await
+            }
+        };
+        let error = expect_error(
+            timeout(TEST_TIMEOUT, result)
+                .await
+                .expect("HTTP/1.0 response is rejected"),
+        );
+        assert_eq!(error.kind(), WsErrorKind::Protocol);
+        assert_eq!(error.status_code(), None);
+        assert_eq!(error.handshake_failure(), None);
+
+        let address = serve_raw_response(ResponseCase::Http10Switching).await;
+        let result = async {
+            if use_headers {
+                client.connect_with(&format!("ws://{address}/"), HeaderMap::new()).await
+            } else {
+                client.connect(&format!("ws://{address}/")).await
+            }
+        };
+        let error = expect_error(
+            timeout(TEST_TIMEOUT, result)
+                .await
+                .expect("HTTP/1.0 upgrade is rejected"),
+        );
+        assert_eq!(error.kind(), WsErrorKind::Protocol);
+        assert_eq!(error.status_code(), None);
+        assert_eq!(error.handshake_failure(), None);
+    }
 }
 
 #[tokio::test]
