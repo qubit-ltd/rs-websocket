@@ -19,3 +19,6 @@ concurrency:
 jobs:
   rust-ci:
     uses: qubit-ltd/rs-infra-ci/.github/workflows/github-ci.yml@main
+    with:
+      path_dependency_snapshot: >-
+        [{"path":"../rs-config","url":"https://github.com/qubit-ltd/rs-config.git","branch":"dev","sha":"023410d2a3e8dc503e6ac6b25e30f93316dae174"}]
