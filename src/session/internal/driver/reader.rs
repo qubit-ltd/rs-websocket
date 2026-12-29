@@ -92,10 +92,16 @@ where
                 }
             } => return ReadResult::Error(WsErrorKind::Timeout.into()),
             incoming = stream.next() => {
-                frames_since_yield += 1;
-                if frames_since_yield >= CONTROL_FRAME_POLL_BUDGET {
-                    frames_since_yield = 0;
-                    tokio::task::yield_now().await;
+                let terminal = matches!(
+                    &incoming,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None
+                );
+                if !terminal {
+                    frames_since_yield += 1;
+                    if frames_since_yield >= CONTROL_FRAME_POLL_BUDGET {
+                        frames_since_yield = 0;
+                        tokio::task::yield_now().await;
+                    }
                 }
                 match incoming {
                     Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => {
@@ -259,10 +265,16 @@ where
                 if Instant::now() >= deadline_at {
                     return EnqueueResult::Stalled;
                 }
-                frames_since_yield += 1;
-                if frames_since_yield >= CONTROL_FRAME_POLL_BUDGET {
-                    frames_since_yield = 0;
-                    tokio::task::yield_now().await;
+                let terminal = matches!(
+                    &incoming,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None
+                );
+                if !terminal {
+                    frames_since_yield += 1;
+                    if frames_since_yield >= CONTROL_FRAME_POLL_BUDGET {
+                        frames_since_yield = 0;
+                        tokio::task::yield_now().await;
+                    }
                 }
                 match incoming {
                     Some(Ok(Message::Ping(_))) => { ping.notify_one(); }
