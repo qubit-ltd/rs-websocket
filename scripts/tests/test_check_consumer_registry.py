@@ -220,19 +220,29 @@ class PatchedResolutionTests(unittest.TestCase):
         graph = metadata(tungstenite_source=source, client_manifest=manifest_path)
         return graph
 
-    def test_fixture_and_bilingual_guides_share_the_probe_patch(self) -> None:
+    def test_fixture_and_bilingual_docs_share_the_probe_patch(self) -> None:
         project = Path(__file__).resolve().parents[2]
         fixture = tomllib.loads((project / "tests/fixtures/consumer/Cargo.toml").read_text())
         manifests = [fixture]
-        for guide in (project / "doc/user_guide.md", project / "doc/user_guide.zh_CN.md"):
-            blocks = re.findall(r"```toml\s*\n(.*?)```", guide.read_text(), re.DOTALL)
+        for document in (project / "README.md", project / "README.zh_CN.md",
+                         project / "doc/user_guide.md", project / "doc/user_guide.zh_CN.md"):
+            blocks = re.findall(r"```toml\s*\n(.*?)```", document.read_text(), re.DOTALL)
             manifests.extend(tomllib.loads(block) for block in blocks if "[patch.crates-io]" in block)
-        self.assertEqual(len(manifests), 3)
+        self.assertEqual(len(manifests), 7)
+        probe_patches = 0
+        local_patches = 0
         for manifest in manifests:
             with self.subTest(manifest=manifest):
                 patch = manifest["patch"]["crates-io"]["tungstenite"]
-                self.assertEqual(patch["git"], probe.PATCH_URL)
-                self.assertEqual(patch["rev"], probe.PATCH_REV)
+                if "git" in patch:
+                    probe_patches += 1
+                    self.assertEqual(patch["git"], probe.PATCH_URL)
+                    self.assertEqual(patch["rev"], probe.PATCH_REV)
+                else:
+                    local_patches += 1
+                    self.assertEqual(patch["path"], "../rs-websocket/vendor/tungstenite")
+        self.assertEqual(probe_patches, 3)
+        self.assertEqual(local_patches, 4)
 
     def test_patched_requires_exact_client_manifest_and_fork_revision(self) -> None:
         expected = probe.PATCH_REV
