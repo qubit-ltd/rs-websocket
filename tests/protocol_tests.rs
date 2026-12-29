@@ -335,43 +335,96 @@ async fn run_local_control_flood(secure: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (sent_controls, controls_sent) = oneshot::channel();
-    let (saw_message, message_seen) = oneshot::channel();
+    let (ready_to_close, close_ready) = oneshot::channel();
     let peer = spawn(async move {
-        let (socket, _) = timeout(TEST_TIMEOUT, listener.accept()).await.unwrap().unwrap();
+        let scheme = if secure { "wss" } else { "ws" };
+        let (socket, _) = timeout(TEST_TIMEOUT, listener.accept())
+            .await
+            .expect("peer accept stage timed out")
+            .expect("peer accept stage failed");
         let stream: Box<dyn LocalWebSocketIo + Unpin + Send> = if secure {
-            Box::new(timeout(TEST_TIMEOUT, acceptor.accept(socket)).await.unwrap().unwrap())
+            Box::new(
+                timeout(TEST_TIMEOUT, acceptor.accept(socket))
+                    .await
+                    .expect("peer TLS accept stage timed out")
+                    .expect("peer TLS accept stage failed"),
+            )
         } else {
             Box::new(socket)
         };
-        let mut websocket = timeout(TEST_TIMEOUT, accept_async(stream)).await.unwrap().unwrap();
+        let mut websocket = timeout(TEST_TIMEOUT, accept_async(stream))
+            .await
+            .expect("peer WebSocket handshake stage timed out")
+            .expect("peer WebSocket handshake stage failed");
+        let mut sent_ping_payloads = Vec::with_capacity(256);
         for index in 0u16..256 {
             let payload = index.to_be_bytes().to_vec();
-            timeout(TEST_TIMEOUT, websocket.send(Message::Ping(payload.into())))
+            timeout(TEST_TIMEOUT, websocket.send(Message::Ping(payload.clone().into())))
                 .await
-                .unwrap()
-                .unwrap();
+                .unwrap_or_else(|_| panic!("{scheme} peer timed out sending Ping {index}"))
+                .unwrap_or_else(|error| panic!("{scheme} peer failed sending Ping {index}: {error}"));
+            sent_ping_payloads.push(payload);
         }
-        sent_controls.send(()).unwrap();
-        let mut pong_count = 0;
+        sent_controls
+            .send(())
+            .expect("client must remain connected until all Pings are sent");
+
+        let mut matching_pong = None;
         let mut saw_business = false;
-        let mut saw_message = Some(saw_message);
-        while let Some(Ok(message)) = timeout(TEST_TIMEOUT, websocket.next()).await.unwrap() {
+        let mut frame_order = Vec::with_capacity(4);
+        let mut ready_to_close = Some(ready_to_close);
+        loop {
+            let message = timeout(TEST_TIMEOUT, websocket.next())
+                .await
+                .unwrap_or_else(|_| panic!("{scheme} peer read stage timed out before Close"))
+                .unwrap_or_else(|| panic!("{scheme} peer disconnected before legal Close"))
+                .unwrap_or_else(|error| panic!("{scheme} peer read stage failed: {error}"));
             match message {
-                Message::Pong(_) => pong_count += 1,
-                Message::Text(text) if text == "control-flood-business" => {
-                    saw_business = true;
-                    if let Some(sender) = saw_message.take() {
-                        sender.send(()).unwrap();
+                Message::Pong(payload) => {
+                    let payload = payload.to_vec();
+                    if matching_pong.is_none() && sent_ping_payloads.contains(&payload) {
+                        frame_order.push("matching Pong received");
+                        matching_pong = Some(payload);
                     }
                 }
-                Message::Close(_) => {
-                    timeout(TEST_TIMEOUT, websocket.flush()).await.unwrap().unwrap();
+                Message::Text(text) if text == "control-flood-business" => {
+                    if !saw_business {
+                        frame_order.push("business frame received");
+                        saw_business = true;
+                    }
+                }
+                Message::Close(frame) => {
+                    assert!(
+                        matching_pong.is_some(),
+                        "{scheme} peer received local Close before a matching Pong"
+                    );
+                    assert!(
+                        saw_business,
+                        "{scheme} peer received local Close before the business frame"
+                    );
+                    assert!(
+                        frame.is_none(),
+                        "{scheme} peer expected a legal empty local Close frame, got {frame:?}"
+                    );
+                    frame_order.push("legal Close received");
+                    timeout(TEST_TIMEOUT, websocket.flush())
+                        .await
+                        .expect("peer Close response flush stage timed out")
+                        .expect("peer Close response flush stage failed");
+                    frame_order.push("Close response flushed");
                     break;
                 }
                 _ => {}
             }
+            if matching_pong.is_some() && saw_business {
+                if let Some(sender) = ready_to_close.take() {
+                    sender
+                        .send(())
+                        .expect("client must await matching Pong and business events before Close");
+                }
+            }
         }
-        (saw_business, pong_count)
+        (matching_pong, frame_order)
     });
     let builder = if secure {
         WsClient::builder().root_certificates(roots)
@@ -389,24 +442,47 @@ async fn run_local_control_flood(secure: bool) {
         builder.build().unwrap().connect(&format!("{scheme}://{host}/")),
     )
     .await
-    .unwrap()
-    .unwrap();
-    timeout(TEST_TIMEOUT, controls_sent).await.unwrap().unwrap();
+    .unwrap_or_else(|_| panic!("{scheme} client handshake stage timed out"))
+    .unwrap_or_else(|error| panic!("{scheme} client handshake stage failed: {error}"));
+    timeout(TEST_TIMEOUT, controls_sent)
+        .await
+        .unwrap_or_else(|_| panic!("{scheme} client timed out waiting for the 256-Ping batch"))
+        .expect("peer must finish sending all 256 Pings");
     timeout(
         TEST_TIMEOUT,
         session.send(WsMessage::Text("control-flood-business".into())),
     )
     .await
-    .unwrap()
-    .unwrap();
-    timeout(TEST_TIMEOUT, message_seen).await.unwrap().unwrap();
-    timeout(TEST_TIMEOUT, session.close()).await.unwrap().unwrap();
-    let (saw_business, pong_count) = timeout(TEST_TIMEOUT, peer).await.unwrap().unwrap();
-    assert!(saw_business, "{scheme} peer must observe the queued business message");
+    .unwrap_or_else(|_| panic!("{scheme} client business send stage timed out"))
+    .unwrap_or_else(|error| panic!("{scheme} client business send stage failed: {error}"));
+    timeout(TEST_TIMEOUT, close_ready)
+        .await
+        .unwrap_or_else(|_| panic!("{scheme} client timed out waiting for matching Pong and business"))
+        .expect("peer must observe matching Pong and business before local Close");
+    timeout(TEST_TIMEOUT, session.close())
+        .await
+        .unwrap_or_else(|_| panic!("{scheme} client Close handshake stage timed out"))
+        .unwrap_or_else(|error| panic!("{scheme} client Close handshake stage failed: {error}"));
+
+    let (matching_pong, frame_order) = timeout(TEST_TIMEOUT, peer)
+        .await
+        .unwrap_or_else(|_| panic!("{scheme} peer completion stage timed out"))
+        .unwrap_or_else(|error| panic!("{scheme} peer task failed: {error}"));
     assert!(
-        pong_count > 0,
-        "{scheme} peer must observe control-frame Pong responses"
+        matching_pong.is_some(),
+        "{scheme} peer must observe a Pong payload matching one of its sent Pings"
     );
+    assert_eq!(frame_order.len(), 4, "{scheme} peer frame stages: {frame_order:?}");
+    assert!(
+        frame_order[..2].contains(&"matching Pong received"),
+        "{scheme} peer must observe a matching Pong before local Close: {frame_order:?}"
+    );
+    assert!(
+        frame_order[..2].contains(&"business frame received"),
+        "{scheme} peer must observe business before local Close: {frame_order:?}"
+    );
+    assert_eq!(frame_order[2], "legal Close received", "{scheme} peer frame stages: {frame_order:?}");
+    assert_eq!(frame_order[3], "Close response flushed", "{scheme} peer frame stages: {frame_order:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]
