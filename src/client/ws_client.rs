@@ -78,8 +78,16 @@ impl WsClient {
     /// the configured timeout sum is not a strict wall-clock bound for the
     /// whole call. Errors distinguish invalid
     /// URLs/configuration, transport, TLS, handshake, protocol, and timeout
-    /// failures. When no rustls provider is installed, WSS uses the
-    /// client's cached aws-lc fallback. A provider installed later is used
+    /// failures. A complete valid HTTP/1.1 401 response is a `Handshake`
+    /// error with `Some(401)` and `Some(WsHandshakeFailure::Status(401))`;
+    /// structured upgrade validation failures can be `Handshake` without a
+    /// status. HTTP response-format failures can be `Handshake` without
+    /// details. HTTP version failures, including HTTP/1.0 401, are
+    /// `Protocol` with no recorded status or handshake failure. Ordinary
+    /// network I/O during upgrade is `Transport`. See
+    /// [`WsError::status_code`] and [`WsError::handshake_failure`]. When no
+    /// rustls provider is installed, WSS uses the client's cached aws-lc
+    /// fallback. A provider installed later is used
     /// by the next WSS connection; an installed provider that cannot
     /// negotiate a safe protocol version produces `InvalidConfig`.
     /// The calling Tokio runtime must have both I/O and time drivers enabled.
@@ -133,7 +141,8 @@ impl WsClient {
     /// caller headers include handshake-owned fields, the combined header map
     /// exceeds its capacity, or a connection stage fails as described by
     /// [`WsClient::connect`], including an incompatible installed rustls
-    /// provider for WSS.
+    /// provider for WSS. HTTP response classification and recorded status
+    /// details follow the same rules as [`WsClient::connect`].
     ///
     /// # Panics
     ///

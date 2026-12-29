@@ -10,9 +10,14 @@
 ///
 /// `Transport` covers DNS/TCP connection establishment and ordinary network
 /// I/O while the HTTP upgrade is in progress or after it completes. TLS
-/// negotiation failures and structured HTTP upgrade rejections retain their
-/// own categories. A driver task join failure is `Internal`; formatting a
-/// [`WsError`](crate::WsError) does not reveal its retained source.
+/// negotiation failures retain their own categories. A complete valid
+/// HTTP/1.1 non-101 response (such as 401) is `Handshake`; HTTP response-format
+/// failures can be `Handshake` without details. HTTP version failures
+/// (including HTTP/1.0 401) are `Protocol`, ordinary network I/O during
+/// upgrade is `Transport`, and structured upgrade validation failures can be
+/// `Handshake` without a status. A driver task join failure is `Internal`;
+/// formatting a [`WsError`](crate::WsError) does not reveal its retained
+/// source.
 ///
 /// # Examples
 ///
@@ -33,10 +38,13 @@ pub enum WsErrorKind {
     Transport,
     /// TLS negotiation or certificate verification failed.
     Tls,
-    /// The opening HTTP upgrade handshake failed.
+    /// A complete valid HTTP/1.1 rejection, HTTP response-format error, or
+    /// structured WebSocket upgrade validation failed. Not every HTTP
+    /// rejection reaches this category: HTTP version failures are `Protocol`,
+    /// and ordinary network I/O is `Transport`.
     Handshake,
-    /// A WebSocket connection violated the protocol, including invalid UTF-8
-    /// in a text message or Close reason.
+    /// HTTP version validation failed, or a WebSocket connection violated the
+    /// protocol, including invalid UTF-8 in a text message or Close reason.
     Protocol,
     /// An inbound frame exceeded the configured frame size when frame and
     /// message limits differ. With equal limits, capacity errors are reported

@@ -161,7 +161,7 @@ async fn receive_events(
 }
 ```
 
-令牌应当按机密信息处理，不要写入日志，也不要拼进 URL。`connect_with(url, headers)` 可为单次连接提供请求头；同名请求头会覆盖 `WsClientBuilder::headers` 设置的默认值。一个 `HeaderMap` 可以为同名头保存多个值；后一个来源会用自己的整组值替换前一个来源的同名值。凭据无效时服务端可能返回握手状态错误。子协议按给定顺序提议。客户端只要提议了一个或多个子协议，服务端就必须选中其中一个，否则握手会失败且不会创建会话。连接成功后，若客户端没有提议子协议，`selected_subprotocol()` 返回 `None`。
+令牌应当按机密信息处理，不要写入日志，也不要拼进 URL。`connect_with(url, headers)` 可为单次连接提供请求头；同名请求头会覆盖 `WsClientBuilder::headers` 设置的默认值。一个 `HeaderMap` 可以为同名头保存多个值；后一个来源会用自己的整组值替换前一个来源的同名值。凭据无效时，完整且有效的 HTTP/1.1 401 响应会返回 `Handshake`，且 `status_code() == Some(401)`、`handshake_failure() == Some(WsHandshakeFailure::Status(401))`。HTTP/1.0 401 因版本检查失败而归为 `Protocol`，且未记录这两项详情；升级期间普通网络 I/O 归为 `Transport`。`None` 表示对应详情未被记录。子协议按给定顺序提议。客户端只要提议了一个或多个子协议，服务端就必须选中其中一个，否则握手会失败且不会创建会话。连接成功后，若客户端没有提议子协议，`selected_subprotocol()` 返回 `None`。
 
 如果上面的 `send()` 无法把消息放入队列，worker 调用方会收到原始 `WsSendError`。应用应按服务策略处理 `Backpressure`、`MessageTooLarge` 或 `Closed`。这些队列错误与会话终态 `WsError` 分属不同边界；发送成功也只说明队列已接纳消息。
 
@@ -449,7 +449,7 @@ async fn receive_with_application_deadline(
 
 ## 错误与排障
 
-`WsError::kind()` 返回稳定的错误类别；握手错误还可查询 `status_code()` 和 `handshake_failure()`。只有完整解析出有效 HTTP/1.1 响应后，才会提供状态码和对应的结构化状态原因。例如 HTTP/1.1 401 返回 `Handshake`、`Some(401)` 和 `Status(401)`；响应解析或 HTTP 版本错误可能返回 `Protocol`，且这两项详情都是 `None`。只有 `WsClientOptions` 的数值约束校验错误会通过 `config_failure()` 返回 `WsConfigFailure`；`field()` 给出相对于所选配置前缀的静态键。手动构造的 `InvalidConfig`、TLS provider 配置错误及其他配置失败可能返回 `None`，因此 `None` 不代表配置有效。原因不含配置值，可用于定位问题而不记录 URL、请求头、子协议或错误 source。错误类别包括 `InvalidUrl`、`Transport`、`Tls`、`Handshake`、`Protocol`、`FrameTooLarge`、`MessageTooLarge`、`InboundBackpressure`、`Timeout`、`Internal` 和 `InvalidConfig`。`Transport` 涵盖连接建立、运行期 I/O，以及 WebSocket HTTP 升级期间的普通网络 I/O 故障；HTTP 拒绝或结构化升级校验失败归为 `Handshake`。驱动任务异常归为 `Internal`。取消 future 只会丢弃当前操作，不会返回 `WsError`；`WsErrorKind::Cancelled` 与 `WsErrorKind::Closed` 没有运行时生成路径，已不属于当前 API。发送队列单独返回 `WsSendError`：`Backpressure`、`MessageTooLarge` 或 `Closed`，应在发送调用处传播或处理；其中 `WsSendError::Closed` 表示发送端不再接收消息，`WsTermination::Error` 则记录会话级终态故障。
+`WsError::kind()` 返回稳定的错误类别；`status_code()` 和 `handshake_failure()` 只报告实际记录的详情。完整且有效的 HTTP/1.1 401 响应返回 `Handshake`、`Some(401)` 和 `Some(WsHandshakeFailure::Status(401))`。HTTP/1.0 401 会因 HTTP 版本检查失败而返回 `Protocol`，这两个字段均为 `None`。这里的 `None` 表示该字段未被记录。缺少升级头等结构化 WebSocket 升级校验失败可返回无状态码但带结构化原因的 `Handshake`；HTTP 响应格式解析错误可属于没有详情的 `Handshake`；HTTP/1.0 401 等版本失败属于 `Protocol`，且两个字段均未记录。升级期间普通网络 I/O 属于 `Transport`，手动构造的错误也可能没有这些详情。因此并非所有 HTTP 拒绝都属于 `Handshake`。只有 `WsClientOptions` 数值约束校验错误会通过 `config_failure()` 返回 `WsConfigFailure`；`field()` 给出相对于所选配置前缀的静态键。手动构造的 `InvalidConfig`、TLS provider 配置错误及其他配置失败可能返回 `None`，因此 `None` 不代表配置有效。原因不含配置值，可用于定位问题而不记录 URL、请求头、子协议或错误 source。错误类别包括 `InvalidUrl`、`Transport`、`Tls`、`Handshake`、`Protocol`、`FrameTooLarge`、`MessageTooLarge`、`InboundBackpressure`、`Timeout`、`Internal` 和 `InvalidConfig`；驱动任务异常归为 `Internal`。取消 future 只会丢弃当前操作，不会返回 `WsError`；`WsErrorKind::Cancelled` 与 `WsErrorKind::Closed` 没有运行时生成路径，已不属于当前 API。发送队列单独返回 `WsSendError`：`Backpressure`、`MessageTooLarge` 或 `Closed`，应在发送调用处传播或处理；其中 `WsSendError::Closed` 表示发送端不再接收消息，`WsTermination::Error` 则记录会话级终态故障。
 
 对已建立会话的故障，`io_error_kind()` 只有在胜出的故障直接来自 socket I/O 时才返回 `Some(kind)`。因此，直接 I/O 超时的类别是 `WsErrorKind::Timeout`，同时 getter 返回 `Some(std::io::ErrorKind::TimedOut)`。协议故障、Tokio 或操作 deadline 到期会返回 `None`；`None` 不证明没有发生 I/O 故障，而单独的 Timeout 类别也不能说明它来自 I/O。运行期 I/O 错误文本不会被保留，getter 也不会从 `Error::source` 推断原因。该结果不能说明消息是否已到达对端或已被处理。
 
@@ -472,7 +472,9 @@ fn inspect_session_error(error: &WsError) {
 | --- | --- |
 | `Transport` | 根据错误发生阶段检查 DNS/TCP 建连、升级期间的网络断开或运行期网络 I/O；若对端在返回 HTTP 升级响应前断开，也属于此类。 |
 | IPv6 端点返回 `InvalidUrl` | IPv6 字面量要用方括号括起，并填写合法显式端口，例如 `ws://[::1]:8080/events`；非法显式端口会被拒绝，不会按省略端口处理。带作用域标识的 IPv6 地址不受支持。 |
-| `Handshake` | 检查 HTTP 拒绝状态和升级响应是否合法；可查看 `status_code()`、`handshake_failure()`，切勿记录认证头。 |
+| `Handshake` 且有状态 | 完整有效的 HTTP/1.1 非 101 响应，例如认证失败的 401；查看 `status_code()`，切勿记录认证头。 |
+| `Handshake` 且无状态 | 结构化升级校验或 HTTP 响应格式解析失败；若有记录则查看 `handshake_failure()`，并检查服务端 WebSocket 配置。 |
+| HTTP 升级期间的 `Protocol` | 响应解析或 HTTP 版本校验失败；状态码和握手原因均未记录。 |
 | WSS 返回 `Tls` | 核对 URL 主机名、证书有效期，以及所选根证书策略是否含签发 CA。 |
 | `Handshake` 且子协议协商失败 | 对照客户端提议值和服务配置；服务端必须选中一个已提议的值。协商失败时不会创建会话。 |
 | 文本消息或关闭帧后出现 `Protocol` | 完整或分片文本中的非法 UTF-8，以及 Close reason 中的非法 UTF-8，都属于协议错误。检查发送方编码和帧构造，不要按普通网络 I/O 故障重试。 |

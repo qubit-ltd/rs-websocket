@@ -39,9 +39,11 @@ use crate::error::WsHandshakeFailure;
 pub struct WsError {
     /// Stable, non-sensitive classification of the operation failure.
     kind: WsErrorKind,
-    /// HTTP rejection status, present only when the peer supplied one.
+    /// HTTP status recorded from a complete valid HTTP/1.1 rejection
+    /// response. Other failures and HTTP/1.0 responses leave this unrecorded.
     status_code: Option<u16>,
-    /// Structured reason for a recognized opening-handshake failure.
+    /// Structured reason for a recognized opening-handshake failure. A
+    /// status rejection is recorded only after valid HTTP/1.1 response parsing.
     handshake_failure: Option<WsHandshakeFailure>,
     /// Structured, value-free reason for a numeric configuration failure.
     config_failure: Option<WsConfigFailure>,
@@ -157,14 +159,19 @@ impl WsError {
     pub const fn io_error_kind(&self) -> Option<std::io::ErrorKind> {
         self.io_error_kind
     }
-    /// Returns the numeric HTTP status when a peer supplied one.
+    /// Returns the numeric HTTP status recorded from a complete valid
+    /// HTTP/1.1 rejection response.
     ///
-    /// `None` means the failure did not include an HTTP rejection status.
+    /// `None` means no HTTP status was recorded. For example, parse/version
+    /// failures (including HTTP/1.0 401), ordinary network I/O, or a manually
+    /// constructed error have no recorded status; complete valid HTTP/1.1 401
+    /// returns `Some(401)`.
     ///
     /// # Returns
     ///
-    /// `Some(status)` contains the peer's HTTP status; `None` means no status
-    /// was supplied.
+    /// `Some(status)` contains the status from a complete valid HTTP/1.1
+    /// rejection response. `None` means the field was not recorded, including
+    /// parse/version failures, ordinary network I/O, and manual construction.
     #[inline]
     pub fn status_code(&self) -> Option<u16> {
         self.status_code
@@ -172,11 +179,15 @@ impl WsError {
     /// Returns the structured handshake failure, if applicable.
     ///
     /// `None` means no recognized handshake-specific reason was recorded.
+    /// HTTP/1.1 401 records `Some(Status(401))`; structured upgrade validation
+    /// can record a reason without a status, while parse/version failures and
+    /// ordinary network I/O record neither.
     ///
     /// # Returns
     ///
     /// `Some(failure)` contains the recognized reason; `None` means no
-    /// handshake-specific reason was recorded.
+    /// handshake-specific reason was recorded. HTTP/1.1 401 records
+    /// `Some(Status(401))`; HTTP/1.0 401 and ordinary network I/O record `None`.
     #[inline]
     pub fn handshake_failure(&self) -> Option<WsHandshakeFailure> {
         self.handshake_failure

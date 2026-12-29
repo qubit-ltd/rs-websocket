@@ -143,7 +143,7 @@ async fn serve(
 
 `termination()` 返回 `Closed { code }` 表示 WebSocket 关闭协议已完成，`code` 保留对端提供的状态码，具体含义由应用按服务协议判断。例如 `1009` 表示对端以消息过大为由关闭连接，不代表订阅成功；`Error { kind }` 则表示关闭或其他终止过程发生故障。快速开始中的打印只用于诊断展示，不代表数据已持久化或业务已确认。
 
-释放 `WsSession` 会请求本地有界关闭，即使仍有克隆的 `WsSender`，它们也不能继续接纳消息；已入队但尚未写出的消息可能被丢弃。Drop 不会等待或报告对端关闭结果；需要检查结果时请显式调用并等待 `session.close().await`。升级期间发生的普通网络 I/O 故障归为 `WsErrorKind::Transport`；HTTP 拒绝或升级校验失败仍归为 `Handshake`。
+释放 `WsSession` 会请求本地有界关闭，即使仍有克隆的 `WsSender`，它们也不能继续接纳消息；已入队但尚未写出的消息可能被丢弃。Drop 不会等待或报告对端关闭结果；需要检查结果时请显式调用并等待 `session.close().await`。HTTP 升级期间的普通网络 I/O 故障归为 `WsErrorKind::Transport`。完整且有效的 HTTP/1.1 401 响应归为 `Handshake`，详情为 `Some(401)` 和 `Some(WsHandshakeFailure::Status(401))`；结构化升级校验和 HTTP 响应格式错误也可归为无状态详情的 `Handshake`。HTTP 版本错误（包括 HTTP/1.0 401）归为 `Protocol`，状态和握手原因均未记录。详见[错误指南](doc/user_guide.zh_CN.md#错误与排障)。
 
 `send()` 在消息无法入队时返回 `WsSendError`。如果应用需要保留被拒绝的消息，可使用 `try_send_recoverable()` 和 `send_recoverable()` 获取 `WsSendFailure`；[使用指南](doc/user_guide.zh_CN.md#取回出站队列拒绝的消息) 展示了遇到背压后等待一次的处理方式。`MessageTooLarge` 与 `Closed` 应按服务策略处理。队列接纳错误与会话终态 `WsError` 是不同边界；成功入队也不代表消息已送达或得到确认。
 
