@@ -217,6 +217,49 @@ async fn test_public_client_completes_handshake_and_overlays_headers() {
 }
 
 #[tokio::test]
+async fn test_public_client_rejects_invalid_explicit_ports_without_connecting() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind signed-port probe");
+    listener.set_nonblocking(true).expect("set signed-port probe nonblocking");
+    let port = listener.local_addr().expect("signed-port probe address").port();
+    let client = WsClient::builder().build().unwrap();
+    for url in [
+        format!("ws://127.0.0.1:+{port}/"),
+        "ws://127.0.0.1:/".to_owned(),
+        format!("ws://127.0.0.1:65536/"),
+        "ws://example.test:+80/".to_owned(),
+        "ws://[::1]:+80/".to_owned(),
+        "wss://[::1]:/".to_owned(),
+    ] {
+        let error = match client.connect_with(&url, HeaderMap::new()).await {
+            Ok(_) => panic!("invalid explicit port must be rejected: {url}"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), WsErrorKind::InvalidUrl, "url: {url}");
+    }
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+        "signed port validation must not open a TCP connection"
+    );
+}
+
+#[tokio::test]
+async fn test_public_client_connects_to_ipv6_loopback_when_available() {
+    let listener = match TokioTcpListener::bind("[::1]:0").await {
+        Ok(listener) => listener,
+        Err(_) => return,
+    };
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let _websocket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+    });
+    let client = WsClient::builder().build().unwrap();
+    let session = client.connect(&format!("ws://[::1]:{}/", address.port())).await.unwrap();
+    assert_eq!(session.response_status_code(), 101);
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn test_public_client_classifies_peer_handshake_status() {
     let (address, peer) = spawn_http_peer(PeerResponse::Unauthorized);
     let client = WsClient::builder().build().unwrap();

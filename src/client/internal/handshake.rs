@@ -84,15 +84,7 @@ pub(crate) async fn connect_socket(
     if host.is_empty() || authority.as_str().contains('@') {
         return Err(invalid_url());
     }
-    let port = match authority.port_u16() {
-        Some(port) => port,
-        None if authority.port().is_none() => match uri.scheme_str() {
-            Some("ws") => 80,
-            Some("wss") => 443,
-            _ => return Err(invalid_url()),
-        },
-        None => return Err(invalid_url()),
-    };
+    let port = websocket_port(&uri)?;
 
     let uses_tls = uri.scheme_str() == Some("wss");
     let request = build_request(uri, options, headers)?;
@@ -156,6 +148,53 @@ fn normalize_tcp_host(host: &str) -> Result<String, WsError> {
         return Ok(address.to_string());
     }
     Ok(host.to_owned())
+}
+
+/// Extracts an explicit authority port and validates its decimal `u16` form.
+///
+/// # Parameters
+///
+/// - `authority`: Authority text from a parsed URI.
+///
+/// # Returns
+///
+/// The explicit port, or `None` when the authority omits a port.
+///
+/// # Errors
+///
+/// Returns `InvalidUrl` when an explicit port is empty, non-decimal, or out of
+/// range.
+fn explicit_authority_port(authority: &str) -> Result<Option<u16>, WsError> {
+    let port = if authority.starts_with('[') {
+        let closing_bracket = authority.find(']').ok_or_else(invalid_url)?;
+        let suffix = &authority[closing_bracket + 1..];
+        if suffix.is_empty() {
+            return Ok(None);
+        }
+        suffix.strip_prefix(':').ok_or_else(invalid_url)?
+    } else {
+        let Some((_, port)) = authority.rsplit_once(':') else {
+            return Ok(None);
+        };
+        port
+    };
+    if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid_url());
+    }
+    port.parse::<u16>().map(Some).map_err(|_| invalid_url())
+}
+
+/// Selects an explicit or scheme-default TCP port for a validated URI.
+fn websocket_port(uri: &Uri) -> Result<u16, WsError> {
+    let authority = uri.authority().ok_or_else(invalid_url)?;
+    match explicit_authority_port(authority.as_str())? {
+        Some(port) => Ok(port),
+        None => match uri.scheme_str() {
+            Some("ws") => Ok(80),
+            Some("wss") => Ok(443),
+            _ => Err(invalid_url()),
+        },
+    }
 }
 
 /// Builds a new opening request from the endpoint and header configuration.
@@ -278,20 +317,12 @@ fn parse_websocket_uri(url: &str) -> Result<Uri, WsError> {
         if literal.contains('[') || suffix.contains('[') || suffix.contains(']') {
             return Err(invalid_url());
         }
-        if !suffix.is_empty() {
-            let port = suffix.strip_prefix(':').ok_or_else(invalid_url)?;
-            if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) || authority.port_u16().is_none() {
-                return Err(invalid_url());
-            }
-        }
         literal.parse::<Ipv6Addr>().map_err(|_| invalid_url())?;
     }
     if authority.port().is_none() && !authority.as_str().starts_with('[') && authority.as_str().contains(':') {
         return Err(invalid_url());
     }
-    if authority.port().is_some() && authority.port_u16().is_none() {
-        return Err(invalid_url());
-    }
+    explicit_authority_port(authority_text)?;
     Ok(uri)
 }
 
@@ -486,13 +517,39 @@ mod tests {
     use tokio_tungstenite::tungstenite::error::ProtocolError;
 
     use super::connect_socket;
+    use super::explicit_authority_port;
     use super::map_handshake_error;
     use super::normalize_tcp_host;
     use super::parse_websocket_uri;
+    use super::websocket_port;
     use crate::client::internal::TlsConfigCache;
     use crate::error::WsErrorKind;
     use crate::error::WsHandshakeFailure;
     use crate::options::WsTrustRoots;
+
+    #[test]
+    fn test_explicit_authority_port_accepts_decimal_u16_boundaries() {
+        assert_eq!(explicit_authority_port("example.com:0").unwrap(), Some(0));
+        assert_eq!(explicit_authority_port("127.0.0.1:65535").unwrap(), Some(65535));
+        assert_eq!(explicit_authority_port("[::1]:80").unwrap(), Some(80));
+        assert_eq!(explicit_authority_port("example.com").unwrap(), None);
+        assert_eq!(explicit_authority_port("[::1]").unwrap(), None);
+    }
+
+    #[test]
+    fn test_explicit_authority_port_rejects_invalid_decimal_text() {
+        for authority in [
+            "example.com:+80",
+            "example.com:",
+            "example.com:65536",
+            "127.0.0.1:+80",
+            "[::1]:+80",
+            "[::1]:",
+            "[::1]:65536",
+        ] {
+            assert!(explicit_authority_port(authority).is_err(), "authority: {authority}");
+        }
+    }
 
     #[tokio::test]
     async fn test_tls_config_wait_is_in_handshake_timeout_and_releases_tcp_socket() {
@@ -566,6 +623,19 @@ mod tests {
             "ws://::1]/",
         ] {
             assert_eq!(parse_websocket_uri(url).unwrap_err().kind(), WsErrorKind::InvalidUrl);
+        }
+    }
+
+    #[test]
+    fn test_websocket_port_selects_scheme_defaults_and_explicit_boundaries() {
+        for (url, expected) in [
+            ("ws://example.test/", 80),
+            ("wss://example.test/", 443),
+            ("ws://example.test:0/", 0),
+            ("wss://[::1]:65535/", 65535),
+        ] {
+            let uri = parse_websocket_uri(url).unwrap();
+            assert_eq!(websocket_port(&uri).unwrap(), expected, "url: {url}");
         }
     }
 

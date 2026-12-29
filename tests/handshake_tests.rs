@@ -74,3 +74,23 @@ async fn test_connect_rejects_invalid_ipv6_ports() {
         }
     }
 }
+
+#[tokio::test]
+async fn test_connect_rejects_invalid_explicit_ports_for_dns_ipv4_and_ipv6() {
+    let client = WsClient::builder().build().unwrap();
+    for url in [
+        "ws://example.test:+80/",
+        "wss://example.test:/",
+        "ws://127.0.0.1:+80/",
+        "ws://127.0.0.1:65536/",
+        "ws://[::1]:+80/",
+        "wss://[::1]:/",
+        "ws://[::1]:65536/",
+    ] {
+        let error = match client.connect(url).await {
+            Ok(_) => panic!("invalid explicit port must be rejected: {url}"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), WsErrorKind::InvalidUrl, "url: {url}");
+    }
+}
