@@ -778,6 +778,7 @@ async fn test_inbound_enqueue_reports_stalled_when_no_progress_deadline_expires(
 #[tokio::test]
 async fn test_control_frames_do_not_extend_inbound_deadline() {
     const PROBE_ENV: &str = "WS_CONTROL_FRAME_DEADLINE_PROBE";
+    const PROBE_COMPLETED: &str = "control-frame deadline probe completed";
     if std::env::var_os(PROBE_ENV).is_some() {
         let inbound = BoundedQueue::new(1, 16);
         inbound
@@ -817,12 +818,17 @@ async fn test_control_frames_do_not_extend_inbound_deadline() {
             "control frames must not extend the enqueue deadline; result={result:?}, controls={controls}"
         );
         drop(close_tx);
+        eprintln!("{PROBE_COMPLETED}");
         return;
     }
 
+    let (_, module) = module_path!()
+        .split_once("::")
+        .expect("the probe lives in a crate submodule");
+    let test_name = format!("{module}::test_control_frames_do_not_extend_inbound_deadline");
     let mut child = Command::new(std::env::current_exe().expect("test executable"))
         .arg("--exact")
-        .arg("session::internal::driver::tests::test_control_frames_do_not_extend_inbound_deadline")
+        .arg(test_name)
         .arg("--nocapture")
         .env(PROBE_ENV, "1")
         .stdout(Stdio::piped())
@@ -833,13 +839,13 @@ async fn test_control_frames_do_not_extend_inbound_deadline() {
     while std::time::Instant::now() < deadline {
         if let Some(status) = child.try_wait().expect("poll control-frame deadline child") {
             let output = child.wait_with_output().expect("collect probe output");
+            let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(
-                status.success(),
-                "control-frame deadline probe failed: {status}\nstdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
+                status.success() && stderr.lines().any(|line| line == PROBE_COMPLETED),
+                "control-frame deadline probe must exit successfully and report completion: {status}\nstdout: {}\nstderr: {stderr}",
+                String::from_utf8_lossy(&output.stdout)
             );
-            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+            eprint!("{stderr}");
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
