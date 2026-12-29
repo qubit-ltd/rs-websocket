@@ -26,6 +26,7 @@ use tokio_tungstenite::tungstenite::protocol::Message;
 
 use super::capacity_limits::CapacityLimits;
 use super::driver_context::DriverContext;
+use super::peer_status::PeerStatus;
 use super::read_result::ReadResult;
 use super::session_failure::SessionFailure;
 use super::terminal_state::TerminalState;
@@ -124,10 +125,7 @@ where
             ..
         } = limits;
         let ping = Arc::new(Notify::new());
-        // `None` means no peer Close was observed; `Some(None)` means the peer
-        // sent Close without a status code; `Some(Some(code))` retains its
-        // code.
-        let (peer_closed, peer_closed_rx) = watch::channel(None);
+        let (peer_closed, peer_closed_rx) = watch::channel(PeerStatus::Open);
         let _peer_closed_keepalive = peer_closed.clone();
         let peer_closed_snapshot = peer_closed_rx.clone();
         let writer = write_loop(
@@ -181,6 +179,7 @@ where
                     ).await
                 }
                 result = &mut writer => {
+                    outbound.close();
                     drop(reader);
                     let write_result = result.unwrap_or(Some(SessionFailure::new(WsErrorKind::Internal)));
                     finish_after_writer(write_result, &peer_closed_snapshot)
@@ -200,21 +199,15 @@ where
 ///
 /// - `read`: Reader outcome observed before writer completion.
 /// - `write`: Writer failure, if the writer did not complete successfully.
-/// - `peer_closed`: Latest peer Close snapshot; the outer `Option`
-///   distinguishes no observed Close from a Close without a status code.
-fn resolve_termination(
-    read: ReadResult,
-    write: Option<SessionFailure>,
-    peer_closed: Option<Option<u16>>,
-) -> TerminalState {
-    match (read, write) {
-        (ReadResult::Error(failure), _) => TerminalState::failure(failure),
-        (ReadResult::Closed(code), None) => TerminalState::new(WsTermination::Closed { code }),
-        (_, Some(failure)) => TerminalState::failure(failure),
-        (ReadResult::LocalClose, None) => match peer_closed {
-            Some(code) => TerminalState::new(WsTermination::Closed { code }),
-            None => TerminalState::error(WsErrorKind::Internal),
-        },
+/// - `peer_closed`: Latest reader state and peer Close snapshot.
+fn resolve_termination(read: ReadResult, write: Option<SessionFailure>, peer_closed: PeerStatus) -> TerminalState {
+    match (read, write, peer_closed) {
+        (ReadResult::Error(failure), _, _) => TerminalState::failure(failure),
+        (ReadResult::Closed(code), None, _) => TerminalState::new(WsTermination::Closed { code }),
+        (_, Some(failure), _) => TerminalState::failure(failure),
+        (ReadResult::LocalClose, None, PeerStatus::Closed(code)) => TerminalState::new(WsTermination::Closed { code }),
+        (ReadResult::LocalClose, None, PeerStatus::Failed(failure)) => TerminalState::failure(failure),
+        (ReadResult::LocalClose, None, PeerStatus::Open) => TerminalState::error(WsErrorKind::Internal),
     }
 }
 
@@ -224,11 +217,8 @@ fn resolve_termination(
 /// # Parameters
 ///
 /// - `write`: Writer failure, if any.
-/// - `peer_closed`: Watch receiver holding the latest peer Close snapshot.
-fn finish_after_writer(
-    write: Option<SessionFailure>,
-    peer_closed: &watch::Receiver<Option<Option<u16>>>,
-) -> TerminalState {
+/// - `peer_closed`: Watch receiver holding the latest reader status.
+fn finish_after_writer(write: Option<SessionFailure>, peer_closed: &watch::Receiver<PeerStatus>) -> TerminalState {
     let peer_closed = { *peer_closed.borrow() };
     resolve_termination(ReadResult::LocalClose, write, peer_closed)
 }
@@ -242,12 +232,12 @@ fn finish_after_writer(
 /// # Parameters
 ///
 /// - `read`: Reader outcome to combine with the writer result.
-/// - `peer_closed`: Watch receiver used to snapshot the peer's Close status.
+/// - `peer_closed`: Watch receiver used to snapshot the reader and peer status.
 /// - `writer`: Pinned writer future; it is dropped if the deadline expires.
 /// - `close_timeout`: Maximum time allowed for the writer to finish.
 async fn complete_after_reader(
     read: ReadResult,
-    peer_closed: watch::Receiver<Option<Option<u16>>>,
+    peer_closed: watch::Receiver<PeerStatus>,
     writer: Pin<&mut (impl Future<Output = Result<Option<SessionFailure>, ()>> + ?Sized)>,
     close_timeout: Duration,
 ) -> TerminalState {

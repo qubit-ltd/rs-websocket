@@ -381,6 +381,11 @@ impl WsSession {
     /// Returns [`WsErrorKind::Timeout`] when the shared deadline expires,
     /// [`WsErrorKind::Internal`] when joining the driver fails, or the error
     /// reported by the driver.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the calling Tokio runtime has no time driver when this method
+    /// starts its close deadline.
     pub async fn close(&mut self) -> Result<(), WsError> {
         let _gate = self.owner.close_gate.lock().await;
         if let Some(result) = *self.owner.close_result.lock().expect("close result mutex poisoned") {

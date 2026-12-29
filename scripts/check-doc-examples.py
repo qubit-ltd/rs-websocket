@@ -128,6 +128,41 @@ def check_manifest(documents: dict[str, list[Example]], manifest: dict) -> None:
         raise ExampleError("missing required document")
 
 
+def config_dependency(manifest_path: Path) -> tuple[dict, str]:
+    """Returns the effective config dependency and its actual source label."""
+    data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    dependency = data["dependencies"]["qubit-config"]
+    if isinstance(dependency, str):
+        dependency = {"version": dependency}
+    else:
+        dependency = dict(dependency)
+    if "path" in dependency:
+        source = (manifest_path.parent / dependency["path"]).resolve()
+        dependency["path"] = str(source)
+        return dependency, str(source)
+    return dependency, "crates.io"
+
+
+def workspace_patch(manifest_data: dict, manifest_path: Path) -> str:
+    """Renders root Cargo patches so generated standalone workspaces match."""
+    patch = manifest_data.get("patch", {})
+    if not patch:
+        return ""
+    lines = []
+    for registry, packages in patch.items():
+        lines.append(f"[patch.{registry}]")
+        for name, value in packages.items():
+            if isinstance(value, str):
+                lines.append(f'{name} = "{value}"')
+            else:
+                fields = ", ".join(
+                    f"{key} = {json.dumps(str((manifest_path.parent / item).resolve()) if key == 'path' else item)}"
+                    for key, item in value.items()
+                )
+                lines.append(f"{name} = {{ {fields} }}")
+    return "\n".join(lines) + "\n"
+
+
 def compile_mode(documents: dict[str, list[Example]], manifest: dict, mode: str, output: Path | None) -> int:
     groups: dict[str, list[Example]] = {}
     for language, paths in (("en", ("README.md", "doc/user_guide.md")), ("zh", ("README.zh_CN.md", "doc/user_guide.zh_CN.md"))):
@@ -137,8 +172,9 @@ def compile_mode(documents: dict[str, list[Example]], manifest: dict, mode: str,
                     groups.setdefault(f"{block.group}_{language}", []).append(block)
     failures = 0
     config_feature = mode == "config"
-    client_manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
-    config_version = client_manifest["dependencies"]["qubit-config"]["version"]
+    client_manifest_path = ROOT / "Cargo.toml"
+    client_manifest = tomllib.loads(client_manifest_path.read_text(encoding="utf-8"))
+    config_dependency_spec, config_source = config_dependency(client_manifest_path)
     client_features = ', features = ["config"]' if config_feature else ""
     with tempfile.TemporaryDirectory(prefix="qubit-doc-examples-") as tmp:
         temp_root = Path(tmp)
@@ -157,8 +193,15 @@ def compile_mode(documents: dict[str, list[Example]], manifest: dict, mode: str,
                     suffix = ", features = " + json.dumps(features) if features else ""
                     dependencies.append(f'{name} = {{ version = "{dependency["version"]}"{suffix} }}')
             if needs_qubit_config:
-                dependencies.append(f'qubit-config = {{ version = "{config_version}", default-features = false }}')
-            (crate / "Cargo.toml").write_text('[package]\nname = "doc-' + group_name + '"\nversion = "0.0.0"\nedition = "2024"\n\n[workspace]\nresolver = "3"\n\n[dependencies]\n' + "\n".join(dependencies) + "\n", encoding="utf-8")
+                config_fields = {key: value for key, value in config_dependency_spec.items() if key != "optional"}
+                config_fields["default-features"] = False
+                rendered = []
+                for key, value in config_fields.items():
+                    rendered.append(f"{key} = {json.dumps(value)}")
+                dependencies.append("qubit-config = { " + ", ".join(rendered) + " }")
+            generated_manifest = ('[package]\nname = "doc-' + group_name + '"\nversion = "0.0.0"\nedition = "2024"\n\n[workspace]\nresolver = "3"\n\n[dependencies]\n' + "\n".join(dependencies) + "\n\n" + workspace_patch(client_manifest, client_manifest_path))
+            (crate / "Cargo.toml").write_text(generated_manifest, encoding="utf-8")
+            shutil.copy2(ROOT / "Cargo.lock", crate / "Cargo.lock")
             source = "\n".join(f"// {b.path}:{b.line} [{b.example_id}]\n{b.source}" for b in blocks)
             (crate / "src").mkdir()
             (crate / "src/lib.rs").write_text(source, encoding="utf-8")
@@ -166,8 +209,9 @@ def compile_mode(documents: dict[str, list[Example]], manifest: dict, mode: str,
                 dest = output / mode / group_name
                 dest.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(crate, dest, dirs_exist_ok=True)
-                mapping = {"client_source": str(ROOT), "config_source": "crates.io" if config_feature else None,
-                           "config_requirement": config_version if config_feature else None, "examples": [b.__dict__ for b in blocks]}
+                mapping = {"client_source": str(ROOT), "config_source": config_source if config_feature else None,
+                           "config_requirement": config_dependency_spec.get("version") if config_feature else None,
+                           "examples": [b.__dict__ for b in blocks]}
                 (dest / "mapping.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=2), encoding="utf-8")
             cmd = ["cargo", "check", "--manifest-path", str(crate / "Cargo.toml"), "--target-dir", str(temp_root / "target")]
             result = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)

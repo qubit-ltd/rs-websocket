@@ -14,6 +14,8 @@ pub(super) enum CloseAction {
     /// The peer-close watch ended without a Close snapshot; preserve flush-only
     /// behavior.
     PeerWatchEnded,
+    /// The reader failed and no peer Close acknowledgement can arrive.
+    ReaderFailed,
     /// Perform the local Close handshake.
     Local,
     /// Flush the protocol-error Close queued by the WebSocket backend.

@@ -18,6 +18,7 @@ mod driver_context;
 mod enqueue_result;
 mod envelope;
 mod owner;
+mod peer_status;
 mod ping_flush_event;
 mod ping_flush_result;
 mod queue_inner;
