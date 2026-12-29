@@ -62,7 +62,7 @@ tokio-tungstenite = { version = "^0.30", default-features = false, features = ["
 webpki-roots = "^1.0"
 
 qubit-atomic = "^0.19"
-qubit-config = { version = "^0.17", default-features = false, optional = true , path = "../rs-config" }
+qubit-config = { version = "^0.17", default-features = false, optional = true }
 
 [dev-dependencies]
 axum = { version = "^0.8", default-features = false, features = ["http1", "tokio", "ws"] }
