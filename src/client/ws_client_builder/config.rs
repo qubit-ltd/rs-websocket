@@ -21,7 +21,17 @@ use crate::options::WsSessionLimits;
 impl WsClientBuilder {
     /// Creates a builder from a configuration subtree when the `config`
     /// feature is enabled. The configuration types come from
-    /// `qubit-config` 0.17.
+    /// `qubit-config` 0.17. The application's direct `qubit-config`
+    /// dependency and this crate's resolved `qubit-config` dependency must
+    /// have the same Cargo package identity and source. For sibling checkouts,
+    /// use `app/`, `rs-websocket/`, and `rs-config/`; from the app root, declare
+    /// `qubit-websocket = { path = "../rs-websocket", version = "^0.4", features = ["config"] }`
+    /// and `qubit-config = { path = "../rs-config", version = "^0.17", default-features = false }`,
+    /// and patch `tungstenite` at the app root to
+    /// `../rs-websocket/vendor/tungstenite`. With the published websocket
+    /// package, both dependencies must resolve `qubit-config` from the same
+    /// published source and package identity. See both language versions of
+    /// the configuration guide for complete manifest examples.
     ///
     /// `prefix` selects the subtree to read; an empty string selects the root
     /// configuration. The selected subtree must contain at least one

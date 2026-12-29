@@ -25,15 +25,27 @@ Some valid WebSocket handshake responses require a `tungstenite` fix that is not
 
 The quick start assumes a WS or WSS endpoint is already running and accepts the sample subscription. It does not start a server.
 
-Configuration support is optional. Enable it when the application wants to build a client from `qubit-config`; the application must also depend directly on `qubit-config` to create its `Config` value:
+The optional `config` feature reads `qubit_config::Config`. The application's direct dependency and the `qubit-config` dependency resolved by `qubit-websocket` must have the same Cargo package identity and source. With sibling checkouts, use this layout:
+
+```text
+workspace/
+├── app/
+├── rs-websocket/
+└── rs-config/
+```
+
+From `app/Cargo.toml`, use:
 
 ```toml
 [dependencies]
-qubit-websocket = { version = "0.4", features = ["config"] }
-qubit-config = "^0.17"
+qubit-websocket = { path = "../rs-websocket", version = "^0.4", features = ["config"] }
+qubit-config = { path = "../rs-config", version = "^0.17", default-features = false }
+
+[patch.crates-io]
+tungstenite = { path = "../rs-websocket/vendor/tungstenite" }
 ```
 
-See the [configuration section in the user guide](doc/user_guide.md#load-client-settings-from-config) for the supported keys and boundaries.
+The root patch selects the vendored handshake fix. With the published websocket package, both the application and websocket dependency must resolve `qubit-config` from the same published source and package identity. See the [English configuration guide](doc/user_guide.md#load-client-settings-from-config), [Chinese configuration guide](doc/user_guide.zh_CN.md#从配置读取客户端设置), and [consumer handshake compatibility](doc/user_guide.md#consumer-handshake-dependency-compatibility).
 
 Numeric option validation exposes a value-free `WsConfigFailure` through `WsError::config_failure()`; see the [error guide](doc/user_guide.md#errors-and-troubleshooting) for its scope and `None` cases.
 

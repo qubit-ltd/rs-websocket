@@ -171,15 +171,27 @@ When the reader observes peer Close or finishes with an error, outbound admissio
 
 ## Load client settings from config
 
-The optional `config` feature lets the application create a builder from a `qubit_config::Config` subtree. Enable the feature and depend on `qubit-config` directly wherever the application constructs `Config`:
+The optional `config` feature lets the application create a builder from a `qubit_config::Config` subtree. The app's direct `qubit-config` dependency and the dependency resolved by `qubit-websocket` must have the same Cargo package identity and source, or their `Config` types will not match. For sibling checkouts, use `app/`, `rs-websocket/`, and `rs-config`:
+
+```text
+workspace/
+├── app/
+├── rs-websocket/
+└── rs-config/
+```
+
+Use these paths from `app/Cargo.toml`:
 
 ```toml
 [dependencies]
-qubit-websocket = { version = "0.4", features = ["config"] }
-qubit-config = "^0.17"
+qubit-websocket = { path = "../rs-websocket", version = "^0.4", features = ["config"] }
+qubit-config = { path = "../rs-config", version = "^0.17", default-features = false }
+
+[patch.crates-io]
+tungstenite = { path = "../rs-websocket/vendor/tungstenite" }
 ```
 
-The `Config` and `ConfigError` types come from `qubit-config` 0.17. When migrating from 0.2, update the direct dependency and imports of these types; the `from_config` call form and supported configuration keys remain the same.
+The root patch selects the vendored handshake fix. With published `qubit-websocket`, both dependencies must resolve `qubit-config` from the same published source and package identity. See the [English README](../README.md) and [Chinese configuration guide](user_guide.zh_CN.md#从配置读取客户端设置). When migrating from 0.2, update the direct dependency and imports of these types; the `from_config` call form and supported configuration keys remain the same.
 
 The application chooses the prefix. `websocket` is only an example; a service may use `service.websocket`, or an empty prefix to select the root configuration. The selected subtree must contain at least one property.
 
@@ -187,7 +199,7 @@ The application chooses the prefix. `websocket` is only an example; a service ma
 ```rust,no_run
 use http::HeaderMap;
 use qubit_config::Config;
-use qubit_websocket::{WsClientBuilder, config_keys};
+use qubit_websocket::{config_keys, WsClientBuilder};
 
 fn build_client(runtime_headers: HeaderMap) -> Result<qubit_websocket::WsClient, Box<dyn std::error::Error>> {
     let mut config = Config::new();

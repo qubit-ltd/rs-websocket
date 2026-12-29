@@ -25,18 +25,30 @@ tokio = { version = "1.53", features = ["macros", "net", "rt-multi-thread", "syn
 
 下面的入门流程要求 WS 或 WSS 服务端已经启动，并能识别示例中的订阅内容；本库不会启动服务端。
 
-配置适配是可选功能。应用需要从 `qubit-config` 构造 `Config` 时，可启用该 feature；`qubit-config` 也应由应用直接依赖：
+可选的 `config` feature 读取 `qubit_config::Config`。应用直接依赖与 `qubit-websocket` 解析到的 `qubit-config` 依赖必须具有相同的 Cargo package identity 和来源。使用同级 checkout 时采用以下布局：
+
+```text
+workspace/
+├── app/
+├── rs-websocket/
+└── rs-config/
+```
+
+从 `app/Cargo.toml` 使用以下配置：
 
 ```toml
 [dependencies]
-qubit-websocket = { version = "0.4", features = ["config"] }
-qubit-config = "^0.17"
+qubit-websocket = { path = "../rs-websocket", version = "^0.4", features = ["config"] }
+qubit-config = { path = "../rs-config", version = "^0.17", default-features = false }
+
+[patch.crates-io]
+tungstenite = { path = "../rs-websocket/vendor/tungstenite" }
 ```
 
 `config` feature 使用 `qubit-config` 0.17 提供的公共 `Config` 和 `ConfigError` 类型。从 0.2 迁移时，请更新直接依赖及这些类型的导入；`WsClientBuilder::from_config` 的调用形式和配置键保持不变。
 
 
-支持的键及适配边界见[用户指南中的配置章节](doc/user_guide.zh_CN.md#从配置读取客户端设置)。
+根清单中的 patch 用于选择 vendored 握手修复。使用已发布的 websocket package 时，应用和 websocket 依赖也必须从相同的已发布来源解析到相同的 `qubit-config` package identity。详见[中文配置指南](doc/user_guide.zh_CN.md#从配置读取客户端设置)、[English configuration guide](doc/user_guide.md#load-client-settings-from-config)和[消费者握手依赖兼容性](doc/user_guide.zh_CN.md#消费者握手依赖兼容性)。
 
 数值选项校验失败时，可通过 `WsError::config_failure()` 查看不包含配置值的 `WsConfigFailure`。适用范围及返回 `None` 的情况见[用户指南中的错误说明](doc/user_guide.zh_CN.md#错误与排障)。
 

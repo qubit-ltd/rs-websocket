@@ -171,15 +171,27 @@ async fn receive_events(
 
 ## 从配置读取客户端设置
 
-可选的 `config` feature 支持从 `qubit_config::Config` 子树创建 builder。应用构造 `Config` 时应直接依赖 `qubit-config`：
+可选的 `config` feature 读取 `qubit_config::Config`。应用直接依赖与 `qubit-websocket` 解析到的 `qubit-config` 依赖必须具有相同的 Cargo package identity 和来源。使用同级 checkout 时采用以下布局：
+
+```text
+workspace/
+├── app/
+├── rs-websocket/
+└── rs-config/
+```
+
+从 `app/Cargo.toml` 使用以下配置：
 
 ```toml
 [dependencies]
-qubit-websocket = { version = "0.4", features = ["config"] }
-qubit-config = "^0.17"
+qubit-websocket = { path = "../rs-websocket", version = "^0.4", features = ["config"] }
+qubit-config = { path = "../rs-config", version = "^0.17", default-features = false }
+
+[patch.crates-io]
+tungstenite = { path = "../rs-websocket/vendor/tungstenite" }
 ```
 
-`Config` 和 `ConfigError` 类型来自 `qubit-config` 0.17。从 0.2 迁移时，请更新直接依赖和这些类型的导入；`from_config` 调用形式及支持的配置键保持不变。
+根清单中的 patch 用于选择 vendored 握手修复。使用已发布的 `qubit-websocket` 时，应用和 websocket 依赖也必须从相同的已发布来源解析到相同的 `qubit-config` package identity。详见[英文配置指南](user_guide.md#load-client-settings-from-config)和[消费者握手依赖兼容性](user_guide.zh_CN.md#消费者握手依赖兼容性)。`Config` 和 `ConfigError` 类型来自 `qubit-config` 0.17；从 0.2 迁移时，请更新直接依赖和这些类型的导入，`from_config` 调用形式及支持的配置键保持不变。
 
 配置前缀由应用决定。`websocket` 只是示例，也可以使用 `service.websocket`；空前缀表示选择根配置。选中的配置范围至少要包含一个属性。
 
