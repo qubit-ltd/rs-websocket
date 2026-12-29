@@ -184,7 +184,7 @@ Use these paths from `app/Cargo.toml`:
 
 ```toml
 [dependencies]
-qubit-websocket = { path = "../rs-websocket", version = "^0.4", features = ["config"] }
+qubit-websocket = { path = "../rs-websocket", version = "0.4", features = ["config"] }
 qubit-config = { path = "../rs-config", version = "^0.17", default-features = false }
 
 [patch.crates-io]
