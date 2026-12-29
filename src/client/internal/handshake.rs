@@ -185,6 +185,20 @@ fn explicit_authority_port(authority: &str) -> Result<Option<u16>, WsError> {
 }
 
 /// Selects an explicit or scheme-default TCP port for a validated URI.
+///
+/// # Parameters
+///
+/// - `uri`: Validated WebSocket endpoint whose authority and scheme select the
+///   port.
+///
+/// # Returns
+///
+/// The explicit authority port or the default port for `ws` or `wss`.
+///
+/// # Errors
+///
+/// Returns `InvalidUrl` when the URI has no authority, an invalid explicit
+/// port, or an unsupported scheme.
 fn websocket_port(uri: &Uri) -> Result<u16, WsError> {
     let authority = uri.authority().ok_or_else(invalid_url)?;
     match explicit_authority_port(authority.as_str())? {

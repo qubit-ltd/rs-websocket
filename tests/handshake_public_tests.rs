@@ -219,13 +219,15 @@ async fn test_public_client_completes_handshake_and_overlays_headers() {
 #[tokio::test]
 async fn test_public_client_rejects_invalid_explicit_ports_without_connecting() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind signed-port probe");
-    listener.set_nonblocking(true).expect("set signed-port probe nonblocking");
+    listener
+        .set_nonblocking(true)
+        .expect("set signed-port probe nonblocking");
     let port = listener.local_addr().expect("signed-port probe address").port();
     let client = WsClient::builder().build().unwrap();
     for url in [
         format!("ws://127.0.0.1:+{port}/"),
         "ws://127.0.0.1:/".to_owned(),
-        format!("ws://127.0.0.1:65536/"),
+        "ws://127.0.0.1:65536/".to_owned(),
         "ws://example.test:+80/".to_owned(),
         "ws://[::1]:+80/".to_owned(),
         "wss://[::1]:/".to_owned(),
@@ -254,7 +256,10 @@ async fn test_public_client_connects_to_ipv6_loopback_when_available() {
         let _websocket = tokio_tungstenite::accept_async(tcp).await.unwrap();
     });
     let client = WsClient::builder().build().unwrap();
-    let session = client.connect(&format!("ws://[::1]:{}/", address.port())).await.unwrap();
+    let session = client
+        .connect(&format!("ws://[::1]:{}/", address.port()))
+        .await
+        .unwrap();
     assert_eq!(session.response_status_code(), 101);
     server.await.unwrap();
 }
