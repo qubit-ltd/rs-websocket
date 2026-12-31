@@ -524,21 +524,30 @@ mod tests {
     use std::time::Duration;
 
     use http::HeaderMap;
+    use http::HeaderValue;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
     use tokio::time::timeout;
     use tokio_tungstenite::tungstenite::Error as TungsteniteError;
+    use tokio_tungstenite::tungstenite::error::CapacityError;
     use tokio_tungstenite::tungstenite::error::ProtocolError;
+    use tokio_tungstenite::tungstenite::error::SubProtocolError;
+    use tokio_tungstenite::tungstenite::error::TlsError;
+    use tokio_tungstenite::tungstenite::error::UrlError;
 
+    use super::build_request;
     use super::connect_socket;
     use super::explicit_authority_port;
     use super::map_handshake_error;
     use super::normalize_tcp_host;
     use super::parse_websocket_uri;
+    use super::selected_subprotocol;
+    use super::validate_response_extensions;
     use super::websocket_port;
     use crate::client::internal::TlsConfigCache;
     use crate::error::WsErrorKind;
     use crate::error::WsHandshakeFailure;
+    use crate::options::WsClientOptions;
     use crate::options::WsTrustRoots;
 
     #[test]
@@ -704,6 +713,98 @@ mod tests {
             assert_eq!(error.kind(), WsErrorKind::Handshake);
             assert_eq!(error.handshake_failure(), Some(expected));
         }
+
+        let error = map_handshake_error(TungsteniteError::Protocol(ProtocolError::SecWebSocketSubProtocolError(
+            SubProtocolError::InvalidSubProtocol,
+        )));
+        assert_eq!(error.kind(), WsErrorKind::Handshake);
+        assert_eq!(error.handshake_failure(), Some(WsHandshakeFailure::Subprotocol));
+    }
+
+    #[test]
+    fn test_selected_subprotocol_accepts_only_one_offered_value() {
+        let offered = vec!["chat".to_owned(), "events".to_owned()];
+        let mut headers = HeaderMap::new();
+        assert_eq!(selected_subprotocol(&headers, &offered).unwrap(), None);
+
+        headers.insert("sec-websocket-protocol", HeaderValue::from_static(" chat "));
+        assert_eq!(
+            selected_subprotocol(&headers, &offered).unwrap(),
+            Some("chat".to_owned())
+        );
+
+        for value in ["", "chat, events", "other"] {
+            headers.insert("sec-websocket-protocol", HeaderValue::from_str(value).unwrap());
+            let error = selected_subprotocol(&headers, &offered).unwrap_err();
+            assert_eq!(error.kind(), WsErrorKind::Handshake);
+            assert_eq!(error.handshake_failure(), Some(WsHandshakeFailure::Subprotocol));
+        }
+
+        headers.append("sec-websocket-protocol", HeaderValue::from_static("events"));
+        assert_eq!(
+            selected_subprotocol(&headers, &offered)
+                .unwrap_err()
+                .handshake_failure(),
+            Some(WsHandshakeFailure::Subprotocol)
+        );
+
+        headers.clear();
+        headers.insert(
+            "sec-websocket-protocol",
+            HeaderValue::from_bytes(&[0xff]).expect("opaque header bytes are accepted by HTTP"),
+        );
+        assert_eq!(
+            selected_subprotocol(&headers, &offered)
+                .unwrap_err()
+                .handshake_failure(),
+            Some(WsHandshakeFailure::Subprotocol)
+        );
+    }
+
+    #[test]
+    fn test_response_extension_header_is_rejected_even_when_empty() {
+        let headers = HeaderMap::new();
+        assert!(validate_response_extensions(&headers).is_ok());
+
+        let mut headers = HeaderMap::new();
+        headers.insert("sec-websocket-extensions", HeaderValue::from_static(""));
+        let error = validate_response_extensions(&headers).unwrap_err();
+        assert_eq!(error.kind(), WsErrorKind::Handshake);
+        assert_eq!(error.handshake_failure(), None);
+    }
+
+    #[test]
+    fn test_request_building_applies_default_headers_and_connection_overrides() {
+        let mut options = WsClientOptions::default();
+        options.headers.insert("x-mode", HeaderValue::from_static("default"));
+        options.headers.insert("x-keep", HeaderValue::from_static("kept"));
+        options.subprotocols = vec!["chat".to_owned(), "events".to_owned()];
+
+        let mut per_connection = HeaderMap::new();
+        per_connection.insert("x-mode", HeaderValue::from_static("connection"));
+        let request = build_request(
+            parse_websocket_uri("ws://example.test/socket").unwrap(),
+            &options,
+            &per_connection,
+        )
+        .unwrap();
+
+        assert_eq!(request.headers()["x-mode"], "connection");
+        assert_eq!(request.headers()["x-keep"], "kept");
+        assert_eq!(request.headers()["sec-websocket-protocol"], "chat, events");
+
+        let mut reserved = HeaderMap::new();
+        reserved.insert("connection", HeaderValue::from_static("close"));
+        assert_eq!(
+            build_request(
+                parse_websocket_uri("ws://example.test/socket").unwrap(),
+                &options,
+                &reserved,
+            )
+            .unwrap_err()
+            .kind(),
+            WsErrorKind::InvalidConfig
+        );
     }
 
     #[test]
@@ -712,5 +813,31 @@ mod tests {
         let error = map_handshake_error(TungsteniteError::Io(source));
 
         assert_eq!(error.kind(), WsErrorKind::Transport);
+    }
+
+    #[test]
+    fn test_handshake_error_mapping_keeps_transport_and_protocol_categories() {
+        let errors = [
+            (
+                TungsteniteError::Protocol(ProtocolError::HandshakeIncomplete),
+                WsErrorKind::Transport,
+            ),
+            (TungsteniteError::ConnectionClosed, WsErrorKind::Transport),
+            (TungsteniteError::AlreadyClosed, WsErrorKind::Transport),
+            (
+                TungsteniteError::Url(UrlError::UnsupportedUrlScheme),
+                WsErrorKind::InvalidUrl,
+            ),
+            (TungsteniteError::Tls(TlsError::InvalidDnsName), WsErrorKind::Tls),
+            (
+                TungsteniteError::Capacity(CapacityError::MessageTooLong { size: 9, max_size: 8 }),
+                WsErrorKind::Handshake,
+            ),
+            (TungsteniteError::AttackAttempt, WsErrorKind::Protocol),
+        ];
+
+        for (source, expected) in errors {
+            assert_eq!(map_handshake_error(source).kind(), expected);
+        }
     }
 }

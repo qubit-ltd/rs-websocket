@@ -140,6 +140,27 @@ mod tests {
         assert_eq!(failure.io_error_kind, None);
         assert_eq!(SessionFailure::new(WsErrorKind::Timeout).io_error_kind, None);
         assert_eq!(WsError::new(WsErrorKind::Transport).io_error_kind(), None);
+
+        let capacity = TungsteniteError::Capacity(CapacityError::TooManyHeaders);
+        assert_eq!(
+            SessionFailure::from_tungstenite(&capacity, CapacityLimits::default()).kind,
+            WsErrorKind::Protocol
+        );
+
+        let unclassified = TungsteniteError::AttackAttempt;
+        assert_eq!(
+            SessionFailure::from_tungstenite(&unclassified, CapacityLimits::default()).kind,
+            WsErrorKind::Transport
+        );
+    }
+
+    #[test]
+    fn test_session_failure_converts_and_compares_by_public_kind() {
+        let failure: SessionFailure = WsErrorKind::InvalidConfig.into();
+        assert_eq!(failure.kind, WsErrorKind::InvalidConfig);
+        assert_eq!(failure.io_error_kind, None);
+        assert_eq!(failure, WsErrorKind::InvalidConfig);
+        assert_ne!(failure, WsErrorKind::Transport);
     }
 
     #[test]

@@ -58,3 +58,23 @@ impl fmt::Debug for WsTrustRoots {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rustls::RootCertStore;
+
+    use super::WsTrustRoots;
+
+    #[test]
+    fn test_debug_format_reports_trust_mode_and_root_count_without_certificate_data() {
+        assert_eq!(format!("{:?}", WsTrustRoots::Default), "Default");
+        assert_eq!(
+            format!("{:?}", WsTrustRoots::Additional(RootCertStore::empty())),
+            "Additional { root_count: 0 }"
+        );
+        assert_eq!(
+            format!("{:?}", WsTrustRoots::Exclusive(RootCertStore::empty())),
+            "Exclusive { root_count: 0 }"
+        );
+    }
+}
