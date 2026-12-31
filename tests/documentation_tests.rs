@@ -31,7 +31,7 @@ fn assert_dependency_version(path: &Path, expected: &str) {
     );
     for line in dependency_lines {
         assert!(
-            line.contains(&format!("\"{expected}\"")),
+            line.contains(&format!("\"^{expected}\"")),
             "{} declares qubit-websocket with a stale version: {line}",
             path.display()
         );
@@ -39,6 +39,7 @@ fn assert_dependency_version(path: &Path, expected: &str) {
 }
 
 fn assert_current_version(path: &Path, expected: &str) {
+    let expected = format!("^{expected}");
     let document = fs::read_to_string(path).expect("read current project documentation");
     let declaration = document
         .lines()
@@ -50,7 +51,7 @@ fn assert_current_version(path: &Path, expected: &str) {
         });
 
     assert!(
-        declaration == Some(expected),
+        declaration == Some(expected.as_str()),
         "{} does not declare current qubit-websocket version {expected}; found {declaration:?}",
         path.display()
     );

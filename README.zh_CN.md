@@ -15,7 +15,7 @@
 
 ```toml
 [dependencies]
-qubit-websocket = "0.4"
+qubit-websocket = "^0.5"
 tokio = { version = "1.53", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 ```
 
@@ -38,7 +38,7 @@ workspace/
 
 ```toml
 [dependencies]
-qubit-websocket = { path = "../rs-websocket", version = "0.4", features = ["config"] }
+qubit-websocket = { path = "../rs-websocket", version = "^0.5", features = ["config"] }
 qubit-config = { path = "../rs-config", version = "^0.17", default-features = false }
 
 [patch.crates-io]

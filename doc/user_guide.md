@@ -1,6 +1,6 @@
 # User guide
 
-This guide covers `qubit-websocket` 0.4 for Rust service developers who need to consume events from an existing WebSocket endpoint. The running scenario is a worker subscribing to a job-progress stream, forwarding events to application logic, and stopping cleanly during shutdown. The library handles the connection, protocol I/O, bounded queues, and terminal state; your service defines authentication policy, event decoding, persistence, acknowledgements, and reconnect decisions.
+This guide covers `qubit-websocket` ^0.5 for Rust service developers who need to consume events from an existing WebSocket endpoint. The running scenario is a worker subscribing to a job-progress stream, forwarding events to application logic, and stopping cleanly during shutdown. The library handles the connection, protocol I/O, bounded queues, and terminal state; your service defines authentication policy, event decoding, persistence, acknowledgements, and reconnect decisions.
 
 Start with the [README quick start](../README.md#quick-start) for the shortest path. This guide expands that flow into production integration choices. A server must already be running; the repository's [`ws_client`](../examples/ws_client.rs) and [`wss_client`](../examples/wss_client.rs) are runnable client examples, not servers.
 
@@ -10,7 +10,7 @@ The registry dependency `tungstenite` 0.30.0 used by the handshake stack rejects
 
 ```toml
 [dependencies]
-qubit-websocket = "0.4"
+qubit-websocket = "^0.5"
 
 [patch.crates-io]
 tungstenite = { git = "https://github.com/qubit-ltd/tungstenite-rs", rev = "b24a4442be0247a71fe9ee4e520eb483ac1b2873" }
@@ -47,7 +47,7 @@ Add the client and the types used to construct headers and TLS trust stores as d
 
 ```toml
 [dependencies]
-qubit-websocket = "0.4"
+qubit-websocket = "^0.5"
 tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "sync", "time"] }
 http = "1.5"
 rustls = "0.23"
@@ -184,7 +184,7 @@ Use these paths from `app/Cargo.toml`:
 
 ```toml
 [dependencies]
-qubit-websocket = { path = "../rs-websocket", version = "0.4", features = ["config"] }
+qubit-websocket = { path = "../rs-websocket", version = "^0.5", features = ["config"] }
 qubit-config = { path = "../rs-config", version = "^0.17", default-features = false }
 
 [patch.crates-io]

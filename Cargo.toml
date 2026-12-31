@@ -1,6 +1,6 @@
 [package]
 name = "qubit-websocket"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100.1"
 authors = ["Haixing Hu <starfish.hu@gmail.com>"]
@@ -62,7 +62,7 @@ tokio-tungstenite = { version = "^0.30", default-features = false, features = ["
 webpki-roots = "^1.0"
 
 qubit-atomic = "^0.19"
-qubit-config = { version = "^0.17", default-features = false, optional = true }
+qubit-config = { version = "^0.18", default-features = false, optional = true }
 
 [dev-dependencies]
 axum = { version = "^0.8", default-features = false, features = ["http1", "tokio", "ws"] }
