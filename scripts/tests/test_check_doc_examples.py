@@ -141,13 +141,13 @@ class MarkdownExtractionTests(unittest.TestCase):
             root_config = tomllib.loads((module.ROOT / "Cargo.toml").read_text())["dependencies"]["qubit-config"]
             config_spec = config_manifests["doc-guide_config_en"]["qubit-config"]
             self.assertEqual(config_spec["version"], root_config["version"])
-            self.assertEqual(config_spec["path"], str((module.ROOT / root_config["path"]).resolve()))
+            self.assertNotIn("path", config_spec)
             self.assertFalse(config_spec["default-features"])
             for language in ("en", "zh"):
                 output_manifest = Path(output_dir) / "config" / f"guide_config_{language}" / "Cargo.toml"
                 self.assertTrue(output_manifest.exists())
                 mapping = json.loads(output_manifest.with_name("mapping.json").read_text())
-                self.assertEqual(mapping["config_source"], config_spec["path"])
+                self.assertEqual(mapping["config_source"], "crates.io")
 
     def test_checks_bilingual_id_sets(self):
         en = [module.Example("x", "g", ("default",), "a.md", 1, "fn main() {}", "rust")]
